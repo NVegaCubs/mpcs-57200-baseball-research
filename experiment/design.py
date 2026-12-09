@@ -1,6 +1,18 @@
 from utils.models import Dataset, ExperimentDesign
 
 
+def usable_columns(dataset: Dataset) -> set[str]:
+    """Return inspected columns excluding measurements known to be entirely empty."""
+    rows = dataset.profile.get('rows')
+    missing = dataset.profile.get('missing', {})
+    return {c for c in dataset.profile.get('columns', [])
+            if not (isinstance(rows, int) and rows > 0 and missing.get(c) == rows)}
+
+
+def predictive_design(design: ExperimentDesign) -> bool:
+    return any(word in design.analysis_type.lower().split() for word in ('predictive', 'prediction', 'forecasting', 'forecast'))
+
+
 def feature_issues(design: ExperimentDesign) -> list[str]:
     """Check proposed feature mappings against inspected dataset schemas.
 
@@ -10,12 +22,12 @@ def feature_issues(design: ExperimentDesign) -> list[str]:
     @params {ExperimentDesign} design: Proposed design with verified datasets.
     @returns {list[str]}: Missing or invalid source-column mappings.
     """
-    schemas = {item.url: set(item.profile.get('columns', []))
+    schemas = {item.url: usable_columns(item)
                for item in design.datasets if item.verified}
     issues = []
     if not design.features:
         issues.append('No model features were specified.')
-    if design.analysis_type.strip().lower() == 'predictive':
+    if predictive_design(design):
         if not design.target_feature.strip():
             issues.append('Predictive design requires a separately identified target_feature.')
         if not any(model.strip() for model in design.candidate_models):
@@ -26,7 +38,7 @@ def feature_issues(design: ExperimentDesign) -> list[str]:
             issues.append('Predictive design requires evaluation metrics.')
     if design.target_feature and design.target_feature not in design.features:
         issues.append('The identified target must have its own feature and source mapping.')
-    if (design.analysis_type.strip().lower() == 'predictive' and design.target_feature
+    if (predictive_design(design) and design.target_feature
             and not any(f != design.target_feature for f in design.features)):
         issues.append('No predictors remain after separating the target.')
     if len(set(design.features)) != len(design.features):
@@ -89,7 +101,7 @@ def verified_metric_options(datasets: list[Dataset]) -> list[dict]:
     for dataset in datasets:
         if not dataset.verified:
             continue
-        observed = set(dataset.profile.get('columns', []))
+        observed = usable_columns(dataset)
         keys = next((list(pair) for pair in (('playerID', 'yearID'), ('player_id', 'year'))
                      if set(pair).issubset(observed)), [])
         for feature, columns, formula in definitions:
@@ -112,7 +124,17 @@ def verified_metric_options(datasets: list[Dataset]) -> list[dict]:
 
 def design_requirements(design: ExperimentDesign) -> list[str]:
     """Return explicit essential gaps; legacy unclassified requests are reviewed independently."""
-    return list(dict.fromkeys(x.strip() for x in design.essential_data if x.strip())) if design else []
+    if not design:
+        return []
+    schemas = {d.url: usable_columns(d) for d in design.datasets if d.verified}
+    valid = {m.feature for m in design.feature_mapping
+             if m.columns and all(cols and set(cols).issubset(schemas.get(url, set()))
+                 for url, cols in [(m.dataset_url, m.columns)] +
+                 [(src.dataset_url, src.columns) for src in m.additional_sources])
+             and (not m.additional_sources or (m.join_keys.strip() and m.derivation.strip()))
+             and sum(other.feature == m.feature for other in design.feature_mapping) == 1}
+    return list(dict.fromkeys(x.strip() for x in design.essential_data
+                             if x.strip() and x.strip() not in valid))
 
 
 def design_contract_issues(design: ExperimentDesign) -> list[str]:
@@ -128,7 +150,7 @@ def design_contract_issues(design: ExperimentDesign) -> list[str]:
         issues.append('Specify population eligibility.')
     if not design.missing_data_policy.strip():
         issues.append('Specify missing-data handling.')
-    if design.analysis_type.strip().lower() == 'predictive':
+    if predictive_design(design):
         predictors = set(design.predictor_features)
         keys = set(design.key_features)
         if not predictors:

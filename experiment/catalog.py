@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, create_model
 
+from experiment.design import usable_columns
 from utils.models import Dataset, DesignOutline, FeatureMapping, FeatureSource
 
 
@@ -19,7 +20,7 @@ def verified_catalog(datasets: list[Dataset]) -> dict[str, Dataset]:
 
 def catalog_context(datasets: list[Dataset]) -> list[dict]:
     """Describe canonical identifiers and exact observed columns without acquisition URLs."""
-    return [{'dataset_id': key, 'name': item.name, 'columns': item.profile['columns'],
+    return [{'dataset_id': key, 'name': item.name, 'columns': sorted(usable_columns(item)), 'empty_columns': sorted(set(item.profile['columns']) - usable_columns(item)),
              'description': item.description, 'rows': item.profile.get('rows'),
              'profile': {k: v for k, v in item.profile.items()
                          if k not in ('columns', 'sample', 'sha256', 'season_retrieval')}}
@@ -66,7 +67,7 @@ def resolve_mappings(response: BaseModel, datasets: list[Dataset]) -> tuple[list
             if dataset is None:
                 errors.append(f'{item.feature}: unknown dataset identifier {source.dataset_id}.')
             else:
-                missing = sorted(set(source.columns) - set(dataset.profile['columns']))
+                missing = sorted(set(source.columns) - usable_columns(dataset))
                 if missing:
                     errors.append(f'{item.feature}: {dataset.name} lacks columns {", ".join(missing)}.')
         if errors:
@@ -80,3 +81,30 @@ def resolve_mappings(response: BaseModel, datasets: list[Dataset]) -> tuple[list
                          additional_sources=[FeatureSource(dataset_url=catalog[s.dataset_id].url, columns=s.columns)
                                              for s in item.additional_sources]))
     return mappings, issues
+
+
+def complete_direct_mappings(outline: DesignOutline, mappings: list[FeatureMapping],
+                             datasets: list[Dataset]) -> list[FeatureMapping]:
+    """Fill exact unambiguous raw-column references, never derived outcomes or joins."""
+    result = list(mappings)
+    mapped = {m.feature for m in result}
+    for feature in outline.features:
+        if feature in mapped or feature == outline.target_feature:
+            continue
+        matches = [d for d in verified_catalog(datasets).values() if feature in usable_columns(d)]
+        if len(matches) == 1:
+            result.append(FeatureMapping(feature=feature, dataset_url=matches[0].url, columns=[feature]))
+    return result
+
+
+def omit_unmapped_optional(outline: DesignOutline, mappings: list[FeatureMapping]) -> DesignOutline:
+    """Remove only explicitly nonessential unmapped variables, preserving required roles."""
+    protected = set(outline.key_features + outline.essential_data + [outline.target_feature])
+    optional = set(outline.beneficial_data + outline.optional_data) - protected
+    omitted = optional.intersection(outline.features) - {m.feature for m in mappings}
+    if not omitted:
+        return outline
+    return outline.model_copy(update={
+        'features': [f for f in outline.features if f not in omitted],
+        'predictor_features': [f for f in outline.predictor_features if f not in omitted],
+        'limitations': outline.limitations + ['Unmapped nonessential variables omitted: ' + ', '.join(sorted(omitted)) + '. Review affected hypotheses before approval.']})

@@ -17,8 +17,8 @@ from utils.exceptions import StructuredResponseError
 from model.response_validation import validation_details, saved_evaluation, failed_source, failed_synthesis, source_accepted
 from model.prompts import Prompts
 from model.clarification import valid_questions
-from experiment.design import verified_metric_options
-from experiment.catalog import catalog_context, complete_roles, mapping_schema, resolve_mappings, verified_catalog, dataset_id
+from experiment.design import verified_metric_options, design_requirements
+from experiment.catalog import catalog_context, complete_roles, mapping_schema, resolve_mappings, verified_catalog, dataset_id, complete_direct_mappings, omit_unmapped_optional
 from model.rag import RAG
 from utils.enums import AgentType, EvaluationDecision
 from utils.models import (CodeSection, DatasetSelection, Evaluation, EvaluationResponse, ExperimentDesign,
@@ -399,7 +399,7 @@ class DataResearcher(BaseAgent):
                                                     'existing_verified_catalog': catalog_context(state.datasets),
                                                     'candidates': [item.model_dump(mode='json') for item in candidates],
                                                     'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question)},
-                                'Select up to six candidate URLs, copied exactly from the candidate list. '
+                                'Select up to six candidate URLs, copied exactly from the candidate list. For an unresolved data gap, prioritize previously uninspected complementary candidates that address the actual gap, rather than selecting the same verified table again. '
                                 'Select only sources appropriate to the research question, observation grain, competition and time span. Treat built-in provider candidates and web-discovered candidates equally; use complementary tables only when needed. Identify missing essential data requirements. Never select a URL not listed.')
         allowed = {item.url: item for item in candidates}
         datasets = {item.url: item for item in state.datasets if item.verified}
@@ -445,7 +445,7 @@ class DataScientist(BaseAgent):
         # The cache identity includes current feedback and verified data content hashes.
         identity = {'context': context, 'model': self.config.model_name,
                     'inputs': [(d.url, d.profile.get('sha256')) for d in state.datasets if d.verified],
-                    'sources': state.accepted_source_ids, 'version': 3}
+                    'sources': state.accepted_source_ids, 'version': 4}
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
         context['verified_catalog'] = catalog_context(state.datasets)
         outline = self._design_step(DesignOutline, key, context,
@@ -453,7 +453,7 @@ class DataScientist(BaseAgent):
             'Start from the observed verified catalog, not a wish list of metrics. Choose a feasible, concise design using verified data; specify unique snake_case features, distinct predictor, target and key roles, '
             'eligibility, missing data policy, temporal alignment and baselines where applicable. Classify data needs as essential, beneficial or optional; '
             'do not block on desirable covariates. Remove unsupported hypotheses and address previous feedback. Leave additional_data empty. '
-            'Choose methods appropriate to the question; do not force prediction. Do not generate source mappings in this operation.',
+            'Use analysis_type predictive for forecasting, including mixed exploratory forecasting. Choose methods appropriate to the question; do not force prediction. Do not generate source mappings in this operation.',
             evidence_query=state.research_plan.objective if state.research_plan else state.research_question)
         outline = complete_roles(outline)
         outline.additional_data = ''
@@ -481,12 +481,26 @@ class DataScientist(BaseAgent):
                 'identify the specific missing column or dependency, not the entire dataset.')
             resolved, issues = resolve_mappings(response, state.datasets)
             outline.essential_data = list(dict.fromkeys(response.essential_data))
+            resolved = complete_direct_mappings(outline, resolved, state.datasets)
+            remaining = [f for f in outline.features if f not in {m.feature for m in resolved}]
+            if remaining:
+                focused = outline.model_copy(update={'features': remaining})
+                recovery = self._design_step(mapping_schema(focused, state.datasets), key + '-recovery',
+                    mapping_context | {'missing_mappings': remaining,
+                                       'valid_mappings': [m.feature for m in resolved], 'mapping_errors': issues},
+                    'Map ONLY the missing variables. Use verified source columns and explicit derivations, including all temporal alignment keys for derived outcomes. Do not repeat valid mappings. Return essential_data only for actual missing dependencies; omitted mappings are not missing datasets.')
+                extra, extra_issues = resolve_mappings(recovery, state.datasets)
+                resolved.extend(m for m in extra if m.feature not in {x.feature for x in resolved})
+                issues.extend(extra_issues)
+                outline.essential_data = list(dict.fromkeys(outline.essential_data + recovery.essential_data))
+            outline = omit_unmapped_optional(outline, resolved)
             if issues:
                 self.log.warning(self.agent_type, 'Catalog mapping rejected: ' + '; '.join(issues))
             if response.unmapped_features:
                 self.log.warning(self.agent_type, 'Unmapped declared variables: ' + ', '.join(response.unmapped_features))
         design = ExperimentDesign(**outline.model_dump(), feature_mapping=resolved,
                                   datasets=list(catalog.values()))
+        design.essential_data = design_requirements(design)
         return {'experiment_design': design}
 
     def _design_step(self, schema: type[T], key: str, context: dict[str, Any], task: str,

@@ -10,8 +10,8 @@ from unittest.mock import Mock
 
 from pydantic import ValidationError
 from experiment.catalog import (catalog_context, complete_roles, dataset_id, mapping_schema,
-                                resolve_mappings, verified_catalog)
-from experiment.design import design_contract_issues, verified_metric_options
+                                resolve_mappings, verified_catalog, complete_direct_mappings, omit_unmapped_optional)
+from experiment.design import design_contract_issues, verified_metric_options, design_requirements
 from experiment.diagnostics import error_report
 from model.request_policy import compact_design_context
 from utils.enums import DatasetSource, Status, WorkflowPhase
