@@ -1,4 +1,8 @@
 import hashlib
+from pathlib import Path
+
+from utils.constants import Constants
+from utils.exceptions import SecurityError
 
 from pydantic import BaseModel, Field, create_model
 
@@ -120,3 +124,29 @@ def omit_unmapped_optional(outline: DesignOutline, mappings: list[FeatureMapping
         'features': [f for f in outline.features if f not in omitted],
         'predictor_features': [f for f in outline.predictor_features if f not in omitted],
         'limitations': outline.limitations + ['Unmapped nonessential variables omitted: ' + ', '.join(sorted(omitted)) + '. Review affected hypotheses before approval.']})
+
+
+def recoverable_candidates(state, security) -> list[Dataset]:
+    """Recheck cached data from a failed discovery checkpoint before reconsideration.
+
+    Legacy exclusions without reasons remain provisional; explicit exclusions
+    cannot be revived by checkpoint recovery. This grants no design approval.
+    """
+    recovered = {}
+    for item in state.inspected_datasets + state.datasets:
+        if (not item.verified or item.url in state.dataset_rejection_reasons
+                or not usable_columns(item) or not item.local_path):
+            continue
+        relative = Path(item.local_path)
+        if relative.is_absolute() or len(relative.parts) < 2 or relative.parts[0] != 'data':
+            continue
+        try:
+            path = security.validate_experiment_path(state.experiment_id, relative)
+            expected = item.profile.get('sha256')
+            if (not expected or not path.is_file() or path.stat().st_size > Constants.MAX_DOWNLOAD_BYTES
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+                continue
+        except (SecurityError, OSError, ValueError):
+            continue
+        recovered[item.url] = item
+    return list(recovered.values())

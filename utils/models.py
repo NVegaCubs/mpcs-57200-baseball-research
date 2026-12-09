@@ -256,6 +256,7 @@ class ResearchState(BaseModel):
     data_attempts: int = 0
     data_gap: str = ''
     rejected_dataset_urls: list[str] = Field(default_factory=list)
+    dataset_rejection_reasons: dict[str, str] = Field(default_factory=dict)
     next_node: str = ''
     gate_message: str = ''
     report_attempts: int = 0
@@ -298,3 +299,14 @@ class DatasetSelection(BaseModel):
     """Candidate dataset identifiers and the outstanding data requirements."""
     urls: list[str] = Field(default_factory=list)
     missing: str = ''
+
+
+class DatasetRejection(BaseModel):
+    """Explicit reason a candidate cannot contribute to the investigation."""
+    url: str
+    reason: str
+
+
+class DatasetAssessment(DatasetSelection):
+    """Relevant inputs, including partial coverage, and explicit exclusions."""
+    rejected: list[DatasetRejection] = Field(default_factory=list)

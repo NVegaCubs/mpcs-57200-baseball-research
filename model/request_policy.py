@@ -5,7 +5,7 @@ from utils.enums import AgentType
 
 def request_timeout(agent: AgentType, schema: str = '') -> int:
     """Select a read timeout by operation complexity."""
-    if schema in ('SearchQueries', 'SourceSelection', 'DatasetSelection'):
+    if schema in ('SearchQueries', 'SourceSelection', 'DatasetSelection', 'DatasetAssessment'):
         return 60
     return {
         AgentType.DATA_SCIENTIST: 180,

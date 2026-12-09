@@ -94,7 +94,7 @@ class Prompts:
             'abstract-only limitations.'
         ),
         AgentType.DATA_RESEARCHER: (
-            'Select public reproducible datasets from verified candidates and metadata. '
+            'Select public reproducible datasets from verified candidates and metadata. Retain relevant partial inputs for design; do not require every dataset to independently satisfy the full research objective. '
             'Assess columns, dates, missingness, duplicates, join identifiers and '
             'compatibility. Never assume a schema or license not supplied. Return '
             'specific missing data needs; do not propose paid data.\n'

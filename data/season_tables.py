@@ -43,7 +43,8 @@ def season_candidates(scope: str) -> list[Dataset]:
         if urls:
             candidates.append(Dataset(name=f'MLB {group} season totals ({start}–{end})',
                 source=DatasetSource.MLB, url=urls[0], season_urls=urls, table_format='mlb_season',
-                description=f'Regular-season player totals, MLBAM identifiers; requested {start}–{end}. '
+                description=f'Regular-season player totals, MLBAM identifiers; requested {start}–{end}. ' +
+                ('Pitching totals may include games started, appearances and innings pitched; verify the actual returned fields. ' if role == 'pitcher' else 'Hitting totals may include games and plate appearances; verify the actual returned fields. ') +
                 'This is a bounded acquisition option, not a prescribed research scope. Use actual returned columns; inspect coverage and observation uniqueness.'))
         savant_start = max(2015, start)
         if savant_start > end:

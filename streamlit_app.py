@@ -341,7 +341,7 @@ hr {margin: .5rem 0 !important;}
             labels[UserDecision.APPROVE] = 'Submit answers'
         elif gate['stage'] == 'data_decision':
             labels[UserDecision.PROCEED] = 'Reduce scope to the verified data'
-            labels[UserDecision.REVISE] = 'Revise research objective'
+            labels[UserDecision.REVISE] = 'Revise methodology using verified data'
             labels[UserDecision.SEARCH_AGAIN] = 'Find additional datasets'
         elif gate['stage'] == 'methodology_decision':
             labels[UserDecision.REVISE] = 'Revise methodology and feature mappings'

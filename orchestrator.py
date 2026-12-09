@@ -27,6 +27,7 @@ from experiment.execution import ExperimentExecutor
 from utils.log import Log
 from experiment.quality import Quality
 from experiment.design import feature_issues, design_contract_issues, design_requirements
+from experiment.catalog import recoverable_candidates
 from model.rag import RAG
 from utils.security import Security
 from experiment.storage import ExperimentStorage
@@ -281,7 +282,7 @@ class Orchestrator:
                 route = {'next_node': Stage.RESEARCH_DECISION.value}
         elif kind == AgentType.DATA_RESEARCHER:
             update.update(evidence_audit=None, design_review=None, methodology_audit=None)
-            if not any(item.verified for item in current.datasets) or (current.data_gap and not current.data_override):
+            if not any(item.verified for item in current.datasets):
                 if current.data_attempts < Constants.MAX_DATA_ATTEMPTS:
                     self.log.warning(kind.value, f'Data requirements unmet; discovery attempt {current.data_attempts + 1}/{Constants.MAX_DATA_ATTEMPTS}.')
                     route = {'user_feedback': 'Find alternatives for: ' + current.data_gap,
@@ -289,6 +290,8 @@ class Orchestrator:
                 else:
                     route = {'next_node': Stage.DATA_DECISION.value}
             else:
+                if current.data_gap:
+                    self.log.info(kind.value, 'Verified candidates retained; potential coverage gaps will be resolved during methodology review.')
                 route = {'next_node': Stage.EVIDENCE_AUDIT.value}
         elif kind == AgentType.DATA_SCIENTIST:
             update.update(design_review=None, methodology_audit=None)
@@ -315,7 +318,7 @@ class Orchestrator:
                     update.pop('experiment_design', None)
                 route = self._revise_methodology(current, '\n'.join(issues))
             else:
-                route = {'next_node': Stage.DESIGN_REVIEW.value}
+                route = {'next_node': Stage.DESIGN_REVIEW.value if self._approved(current.evidence_audit) else Stage.EVIDENCE_AUDIT.value}
             route.update(approved_design_digest='', approved_code_digest='')
         elif kind == AgentType.PYTHON_DEVELOPER:
             route = {'next_node': AgentType.EXPERIMENT_EVALUATOR.value, 'code_check': None, 'safety_evaluation': None, 'approved_code_digest': '', 'execution_result': None, 'results_evaluation': None}
@@ -371,16 +374,25 @@ class Orchestrator:
         limit = Constants.MAX_REPAIR_ATTEMPTS if stage == Stage.EVIDENCE_AUDIT else Constants.MAX_METHODOLOGY_REVISIONS
         destination = independent_review_destination(stage, assessment, attempts, limit)
         if self._approved(assessment):
+            if (stage == Stage.EVIDENCE_AUDIT and state.experiment_design is not None
+                    and state.experiment_design.datasets == state.datasets
+                    and not design_contract_issues(state.experiment_design)
+                    and not design_requirements(state.experiment_design)):
+                destination = Stage.DESIGN_REVIEW.value
             update['next_node'] = destination
         elif stage == Stage.EVIDENCE_AUDIT:
             if destination == Stage.FAILURE.value:
-                update.update(error='Evidence and data review unresolved: ' + feedback, next_node=destination)
+                if assessment.correction_area == 'data' and any(item.verified for item in state.datasets):
+                    update.update(data_gap=feedback, next_node=Stage.DATA_DECISION.value)
+                else:
+                    update.update(error='Evidence and data review unresolved: ' + feedback, next_node=destination)
             else:
                 update.update(evidence_audit_attempts=attempts + 1, user_feedback=feedback, next_node=destination)
                 if destination == AgentType.DATA_RESEARCHER.value:
-                    update.update(self._request_data(state, feedback))
-                    if update['next_node'] != AgentType.DATA_RESEARCHER.value:
-                        update.update(error='Evidence/data review unresolved: ' + feedback, next_node=Stage.FAILURE.value)
+                    if bounded_retry(feedback, state.data_feedback_history, state.data_attempts, Constants.MAX_DATA_ATTEMPTS):
+                        update.update(self._request_data(state, feedback))
+                    else:
+                        update.update(data_gap=feedback, next_node=Stage.DATA_DECISION.value)
                 else:
                     update['evidence_override'] = False
         else:
@@ -444,12 +456,12 @@ class Orchestrator:
         elif stage == Stage.DATA_DECISION:
             message = 'Unresolved data requirement: ' + state.data_gap
             options = [UserDecision.CANCEL]
-            if state.planner_attempts < Constants.MAX_REPAIR_ATTEMPTS:
+            if any(dataset.verified for dataset in state.datasets) and state.methodology_revisions < Constants.MAX_METHODOLOGY_REVISIONS:
                 options.insert(0, UserDecision.REVISE)
-            if any(dataset.verified for dataset in state.datasets):
-                options.insert(0, UserDecision.PROCEED)
             if state.data_attempts < Constants.MAX_DATA_ATTEMPTS:
                 options.insert(0, UserDecision.SEARCH_AGAIN)
+            if options == [UserDecision.CANCEL]:
+                message += '\n\nNo suitable verified data remain or correction budgets are exhausted. A new investigation requires a changed scope or new data.'
         elif stage == Stage.METHODOLOGY_DECISION:
             message = ('The proposed methodology requires correction. No code will run until the blocking design or data issues are resolved. '
                        'Choose Revise methodology to address the findings, or Find additional datasets if additional evidence is required. '
@@ -525,16 +537,20 @@ class Orchestrator:
             if decision == UserDecision.SEARCH_AGAIN:
                 update['next_node'] = AgentType.LITERATURE_RESEARCHER.value
             elif decision == UserDecision.REVISE:
-                update |= {'next_node': AgentType.RESEARCH_PLANNER.value, 'planner_attempts': state.planner_attempts + 1, 'evidence_override': False, 'allow_limited_sources': False, 'limited_evidence_reviewed': False, 'data_override': False, 'rejected_dataset_urls': [], 'source_evaluations': [], 'accepted_source_ids': [], 'source_catalog': [], 'screened_source_ids': [], 'research_sources': []}
+                update |= {'next_node': AgentType.RESEARCH_PLANNER.value, 'planner_attempts': state.planner_attempts + 1, 'evidence_override': False, 'allow_limited_sources': False, 'limited_evidence_reviewed': False, 'data_override': False, 'rejected_dataset_urls': [], 'dataset_rejection_reasons': {}, 'source_evaluations': [], 'accepted_source_ids': [], 'source_catalog': [], 'screened_source_ids': [], 'research_sources': []}
             else:
                 update |= {'evidence_override': True, 'next_node': AgentType.DATA_RESEARCHER.value}
         elif stage == Stage.DATA_DECISION:
             if decision == UserDecision.SEARCH_AGAIN:
                 update['next_node'] = AgentType.DATA_RESEARCHER.value
             elif decision == UserDecision.REVISE:
-                update |= {'next_node': AgentType.RESEARCH_PLANNER.value, 'planner_attempts': state.planner_attempts + 1, 'data_override': False, 'skip_questions': True}
+                update |= {'next_node': AgentType.DATA_SCIENTIST.value,
+                           'methodology_revisions': state.methodology_revisions + 1,
+                           'data_override': False, 'approved_design_digest': '', 'approved_code_digest': '',
+                           'design_review': None, 'methodology_audit': None,
+                           'user_feedback': 'Reassess these data gaps against the verified sources. Preserve the approved objective or propose an explicit feasible scope revision for approval: ' + state.data_gap + '\n' + approval.feedback}
             else:
-                update |= {'data_override': True, 'next_node': Stage.EVIDENCE_AUDIT.value, 'user_feedback': 'User explicitly approved reducing the scope to verified data. Remove unsupported features and document the reduction. ' + approval.feedback}
+                raise ValueError('Unsupported data decision.')
         elif stage == Stage.METHODOLOGY_DECISION:
             if decision == UserDecision.SEARCH_AGAIN:
                 update |= self._request_data(state, state.gate_message)
@@ -555,6 +571,7 @@ class Orchestrator:
                        'methodology_revisions': state.methodology_revisions + int(decision == UserDecision.REVISE),
                        'next_node': AgentType.PYTHON_DEVELOPER.value if decision == UserDecision.APPROVE else AgentType.DATA_SCIENTIST.value,
                        'limitations_approved': False, 'approved_code_digest': '',
+                       'data_gap': '' if decision == UserDecision.APPROVE else state.data_gap,
                        'repair_feedback': '', 'report_evaluation': None, 'final_report': '',
                        'execution_result': None, 'results_evaluation': None, 'responsible_ai_evaluation': None, 'code_check': None, 'safety_evaluation': None}
         elif stage == Stage.LIMITATION_APPROVAL:
@@ -899,6 +916,35 @@ class Orchestrator:
                 with self._view_lock:
                     self._visible = dict(snapshot.values)
                 self.log.info('Orchestrator', 'Restored blocked execution for a new confinement attempt.')
+        # Older versions could discard a verified input merely because other inputs
+        # were absent. Reopen only that legacy data-discovery failure for review.
+        if (not snapshot.next and record.status == Status.FAILED
+                and record.failure_phase == WorkflowPhase.DATA
+                and state.error == f'Cumulative discovery limit reached: {AgentType.DATA_RESEARCHER.value}.'
+                and state.experiment_design is None and state.execution_result is None
+                and (self._approved(state.research_evaluation) or state.evidence_override)
+                and state.methodology_revisions < Constants.MAX_METHODOLOGY_REVISIONS):
+            candidates = recoverable_candidates(state, self.security)
+            if candidates:
+                urls = {item.url for item in candidates}
+                self.graph.update_state(self.graph_config, {
+                    'status': Status.RUNNING, 'error': '', 'datasets': candidates,
+                    'rejected_dataset_urls': [url for url in state.rejected_dataset_urls if url not in urls],
+                    'join_profiles': self.baseball_data.join_profiles(candidates, state.experiment_id),
+                    'data_gap': 'Reassess cached verified candidates; relevance and feasibility still require independent review. ' + state.data_gap,
+                    'evidence_audit': None, 'design_review': None, 'methodology_audit': None,
+                    'approved_design_digest': '', 'approved_code_digest': '', 'data_override': False,
+                    'next_node': Stage.DATA_DECISION.value}, as_node=AgentType.DATA_RESEARCHER.value)
+                snapshot = self.snapshot()
+                if tuple(snapshot.next) != (Stage.DATA_DECISION.value,):
+                    raise ValueError('Unable to reopen the data review checkpoint safely.')
+                self._checkpoint.path('terminal.json').unlink(missing_ok=True)
+                self.record.failure_phase = None
+                self.record.visited_phases = [p for p in self.record.visited_phases
+                    if p in (WorkflowPhase.PLANNING, WorkflowPhase.RESEARCH)]
+                with self._view_lock:
+                    self._visible = dict(snapshot.values)
+                self.log.info('Orchestrator', 'Restored checksum-verified cached candidates for methodology revision; original discovery and request budgets preserved.')
         if not snapshot.next:
             self.record.status = Status(snapshot.values.get('status', Status.FAILED))
             self.record.error = snapshot.values.get('error', '')
@@ -1027,7 +1073,7 @@ class Orchestrator:
                 completed = WorkflowPhase.PLANNING
             elif node in (AgentType.RESEARCH_EVALUATOR, Stage.RESEARCH_DECISION) and next_node == AgentType.DATA_RESEARCHER:
                 completed = WorkflowPhase.RESEARCH
-            elif node == Stage.EVIDENCE_AUDIT and next_node == AgentType.DATA_SCIENTIST:
+            elif node == Stage.EVIDENCE_AUDIT and next_node in (AgentType.DATA_SCIENTIST, Stage.DESIGN_REVIEW):
                 completed = WorkflowPhase.DATA
             elif node == Stage.DESIGN_APPROVAL and next_node == AgentType.PYTHON_DEVELOPER:
                 completed = WorkflowPhase.METHODOLOGY

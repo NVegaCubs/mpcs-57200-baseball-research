@@ -21,7 +21,7 @@ from experiment.design import verified_metric_options, design_requirements
 from experiment.catalog import catalog_context, complete_roles, mapping_schema, resolve_mappings, verified_catalog, dataset_id, complete_direct_mappings, omit_unmapped_optional
 from model.rag import RAG
 from utils.enums import AgentType, EvaluationDecision
-from utils.models import (CodeSection, DatasetSelection, Evaluation, EvaluationResponse, ExperimentDesign,
+from utils.models import (CodeSection, DatasetSelection, DatasetAssessment, Evaluation, EvaluationResponse, ExperimentDesign,
                           ResearchChunk, ResearchPlan, ResearchState, SearchQueries, SourceSelection,
                           DesignOutline)
 
@@ -390,43 +390,95 @@ class DataResearcher(BaseAgent):
         extra = state.data_gap
         objective = state.research_plan.objective if state.research_plan else state.research_question
         scope = objective + ' ' + (state.research_plan.approach + ' ' + ' '.join(state.research_plan.assumptions) if state.research_plan else '')
-        candidates = self.baseball_data.candidates(scope + ' ' + extra + ' ' + state.data_gap + ' ' + state.user_feedback, scope=scope)
-        # Previously inspected inputs remain available for reassessment when the design changes.
-        prior = {item.url: item for item in state.inspected_datasets + state.datasets if item.verified}
+        candidates = self.baseball_data.candidates(scope + ' ' + extra + ' ' + state.user_feedback, scope=scope)
+        inspected = {item.url: item for item in state.inspected_datasets + state.datasets}
+        prior = {url: item for url, item in inspected.items() if item.verified}
         candidates = list({item.url: item for item in candidates + list(prior.values())}.values())
+        summaries = [{'url': item.url, 'name': item.name, 'description': item.description,
+                      'previously_inspected': item.url in inspected,
+                      'verified': item.url in prior, 'source': item.source.value}
+                     for item in candidates]
         selection = self.invoke(DatasetSelection, {'objective': objective, 'approved_scope': scope,
                                                     'additional_data': extra,
-                                                    'existing_verified_catalog': catalog_context(state.datasets),
-                                                    'candidates': [item.model_dump(mode='json') for item in candidates],
-                                                    'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question)},
-                                'Select up to six candidate URLs, copied exactly from the candidate list. For an unresolved data gap, prioritize previously uninspected complementary candidates that address the actual gap, rather than selecting the same verified table again. '
-                                'Select only sources appropriate to the research question, observation grain, competition and time span. Treat built-in provider candidates and web-discovered candidates equally; use complementary tables only when needed. Identify missing essential data requirements. Never select a URL not listed.')
+                                                    'existing_verified_catalog': catalog_context(list(prior.values())),
+                                                    'candidates': summaries,
+                                                    'evidence': self.evidence(objective)},
+                                'Select up to six exact candidate URLs relevant to any part of the research. '
+                                'Retain useful partial datasets, even if complementary data are needed. '
+                                'For a remaining gap prioritize uninspected complementary candidates; do not select only the same inspected table. '
+                                'Do not require a precomputed derived outcome or optional covariates. Never select an unlisted URL.')
         allowed = {item.url: item for item in candidates}
         datasets = {item.url: item for item in state.datasets if item.verified}
-        selected_urls = list(dict.fromkeys(url for url in selection.urls if url in allowed))
-        for url in selected_urls[:6]:
-            if url in allowed and url not in datasets:
+        selected_urls = list(dict.fromkeys(url for url in selection.urls if url in allowed))[:6]
+        # A focused selection cannot accidentally repeat an already verified URL.
+        if extra and prior and not any(url not in inspected for url in selected_urls):
+            uninspected = [item for item in summaries if not item['previously_inspected']]
+            if uninspected:
+                try:
+                    complement = self.invoke(DatasetSelection, {'objective': objective, 'additional_data': extra,
+                        'existing_verified_catalog': catalog_context(list(prior.values())), 'candidates': uninspected},
+                        'Select only uninspected listed candidates that can plausibly supply the actual missing inputs. '
+                        'Return no URLs if none can contribute. Do not repeat previously inspected tables.')
+                    selected_urls = list(dict.fromkeys([*selected_urls, *[url for url in complement.urls
+                        if url in allowed and url not in inspected]]))[-6:]
+                except StructuredResponseError as error:
+                    if self.config.cancel.is_set():
+                        raise
+                    self.log.warning(self.agent_type, f'Complementary selection unavailable: {error}')
+        for url in selected_urls:
+            if url not in datasets:
                 datasets[url] = prior[url] if url in prior else self.baseball_data.inspect(allowed[url], state.experiment_id)
-        verified = [item for item in datasets.values() if item.verified]
+        for url, item in prior.items():
+            if url not in state.rejected_dataset_urls:
+                datasets.setdefault(url, item)
+        verified = [item for item in datasets.values() if item.verified and item.profile.get('columns')]
         joins = self.baseball_data.join_profiles(verified, state.experiment_id)
-        assessment = self.invoke(DatasetSelection, {'objective': objective, 'approved_scope': scope, 'observed_join_profiles': joins,
-                                                   'datasets': [item.model_dump(mode='json') for item in datasets.values()],
-                                                   'previous_requests_to_reassess': list(dict.fromkeys(filter(None, [state.data_gap, extra, selection.missing]))),
-                                                   'verified_metric_options': verified_metric_options(verified)},
-                                 'Assess whether these actual schemas can answer the objective, including applicable join keys, coverage, observation grain and required variables. '
-                                 'Reassess each previous request against the actual inspected schemas; do not repeat a resolved gap or treat a requested source as missing when already verified. Return ONLY exact URLs of inspected, verified datasets that are relevant and usable. Consider derived metrics and joins; the supplied metric options are optional reference definitions, not a feature shortlist. Retain complementary sources only when relevant. Reject unsuitable datasets even if they downloaded successfully. Set missing only when essential data are absent, not when optional metrics are unavailable. Explain partial season coverage if material.')
-        usable_urls = set(assessment.urls)
-        usable = [item for item in verified if item.url in usable_urls]
+        assessment = None
+        if verified:
+            try:
+                assessment = self.invoke(DatasetAssessment, {'objective': objective, 'approved_scope': scope,
+                    'observed_join_profiles': joins,
+                    'datasets': compact_design_context({'datasets': [item.model_dump(mode='json') for item in verified]})['datasets'],
+                    'previous_requests_to_reassess': list(dict.fromkeys(filter(None, [extra, selection.missing]))),
+                    'verified_metric_options': verified_metric_options(verified)},
+                    'Return exact URLs in urls for every relevant verified table, including those that contribute only part of the required data. '
+                    'Do not reject a table merely because it lacks some variables or a precomputed derived outcome. '
+                    'Use rejected only for an explicitly identified irrelevant or unsuitable table, with a specific reason independent of incomplete coverage. '
+                    'Identify potential missing inputs in missing; this is advisory until the statistical design is evaluated. '
+                    'Consider observed columns, units, derivations, temporal alignment and joins. Do not invent availability. '
+                    'A relevant table is not a claim that the whole investigation is feasible.')
+            except StructuredResponseError as error:
+                if self.config.cancel.is_set():
+                    raise
+                self.log.warning(self.agent_type, f'Dataset assessment incomplete; retain candidates for independent review. {error}')
+        verified_urls = {item.url for item in verified}
+        included = set(assessment.urls) & verified_urls if assessment else set()
+        rejected = {url: reason for url, reason in state.dataset_rejection_reasons.items()
+                    if url in verified_urls and url not in included}
+        if assessment:
+            rejected.update({item.url: item.reason.strip() for item in assessment.rejected
+                             if item.url in verified_urls and item.reason.strip()})
+        usable = [item for item in verified if item.url not in rejected]
         for item in verified:
-            if item.url not in usable_urls:
-                self.log.warning(self.agent_type, 'Excluded inspected but unsuitable dataset: ' + item.name)
-        missing = assessment.missing or ('' if usable else 'No inspected dataset was assessed as usable for the objective.')
+            if item.url in rejected:
+                self.log.warning(self.agent_type, f'Explicit dataset exclusion: {item.name}: {rejected[item.url]}')
+            elif item.url not in included:
+                self.log.warning(self.agent_type, f'Retaining verified candidate for independent review: {item.name}; relevance assessment incomplete.')
+        missing = (assessment.missing if assessment else selection.missing).strip()
+        if not usable:
+            missing = missing or 'No relevant verified dataset was retained for methodology design.'
         usable_joins = self.baseball_data.join_profiles(usable, state.experiment_id)
-        self.log.info(self.agent_type, f'Dataset assessment retained {len(usable)} of {len(verified)} inspected datasets.')
-        return {'datasets': usable, 'inspected_datasets': list({item.url: item for item in state.inspected_datasets + list(datasets.values())}.values()), 'data_attempts': state.data_attempts + 1,
-                'data_gap': missing, 'join_profiles': usable_joins,
-                'rejected_dataset_urls': list(dict.fromkeys(state.rejected_dataset_urls +
-                    [item.url for item in datasets.values() if item.verified and item.url not in usable_urls]))}
+        inspected.update(datasets)
+        retained = {item.url for item in usable}
+        rejected_urls = (set(state.rejected_dataset_urls) | set(rejected)) - retained
+        rejection_reasons = {url: reason for url, reason in (state.dataset_rejection_reasons | rejected).items()
+                             if url not in retained}
+        self.log.info(self.agent_type, f'Dataset assessment retained {len(usable)} of {len(verified)} inspected datasets for design; {len(rejected)} explicit exclusions.')
+        return {'datasets': usable, 'inspected_datasets': list(inspected.values()),
+                'data_attempts': state.data_attempts + 1, 'data_gap': missing,
+                'join_profiles': usable_joins, 'rejected_dataset_urls': sorted(rejected_urls),
+                'dataset_rejection_reasons': rejection_reasons}
+
 
 
 class DataScientist(BaseAgent):
@@ -452,7 +504,10 @@ class DataScientist(BaseAgent):
             'Produce the statistical design outline only. The next operation will map the selected variables to exact source columns. '
             'Start from the observed verified catalog, not a wish list of metrics. Choose a feasible, concise design using verified data; specify unique snake_case features, distinct predictor, target and key roles, '
             'eligibility, missing data policy, temporal alignment and baselines where applicable. Classify data needs as essential, beneficial or optional; '
-            'do not block on desirable covariates. Remove unsupported hypotheses and address previous feedback. Leave additional_data empty. '
+            'do not block on desirable covariates. Treat data_gap as a prior advisory finding to reassess, not an established missing dependency. '
+            'Map each actual essential input, including eligibility and the outcome, to exact observed columns or justified derivations. '
+            'Do not silently change the research population; if a core requirement is unavailable, request the specific complementary input. '
+            'Remove unsupported hypotheses and address previous feedback. Leave additional_data empty. '
             'Use analysis_type predictive for forecasting, including mixed exploratory forecasting. Choose methods appropriate to the question; do not force prediction. Do not generate source mappings in this operation.',
             evidence_query=state.research_plan.objective if state.research_plan else state.research_question)
         outline = complete_roles(outline)
@@ -637,7 +692,7 @@ class ResponsibleAIEvaluator(BaseAgent):
             if phase in ('evidence and data', 'methodology'):
                 context.pop('code_check', None)
             if phase == 'evidence and data':
-                for key in ('experiment_design', 'design_review', 'methodology_audit', 'evidence_audit'):
+                for key in ('design_review', 'methodology_audit', 'evidence_audit'):
                     context.pop(key, None)
             if phase == 'methodology':
                 context.pop('methodology_audit', None)
@@ -650,6 +705,10 @@ class ResponsibleAIEvaluator(BaseAgent):
                              'Place inherent limitations in limitations and nonblocking suggestions in recommendations. Approve only if no blocking defects remain. '
                              'Put every validity-threatening defect in blocking_issues and choose revise or reject. '
                              'For results and final-report review, request user acknowledgment only for a material unresolved change to the approved research scope; set requires_user_acknowledgment and explain acknowledgment_reason. Routine limitations never require a new approval. '
+                             'For evidence/data review, assess source credibility, access, provenance, relevance and data integrity; a partial dataset can contribute to an experiment. '
+                             'Data-gap descriptions are provisional, not proof of absent columns. Use verified schemas and any proposed methodology. '
+                             'Defer choice of derived variables and specific model feasibility to the independent methodology review when a design is not yet available. '
+                             'Do not approve actual privacy, provenance or integrity failures. '
                              'For methodology review, distinguish essential gaps from beneficial or optional inputs; set correction_area to data only for essential missing inputs, otherwise methodology. For evidence/data review with a blocking finding, set correction_area to research or data to identify the responsible agent; if no safe correction is available leave it blank. Assess privacy and security, fairness, explainability, robustness, transparency, and governance in dimensions; mark unassessed dimensions as insufficient evidence or not applicable. Do not require execution during early reviews.')
         result.agent = self.agent_type
         return result
