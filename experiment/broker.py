@@ -17,7 +17,7 @@ from utils.security import Security
 
 _CLIENT_LOCK = Lock()
 _CLIENT: socket | None = None
-_STEPS = frozenset(('preflight', 'venv', 'dependencies', 'run'))
+_STEPS = frozenset(('preflight', 'venv', 'dependencies', 'compatibility', 'run'))
 
 
 def _send(channel: socket, payload: dict[str, Any]) -> None:
@@ -49,9 +49,14 @@ def fixed_command(security: Security, identifier: str, step: str) -> tuple[Path,
         requirements = security.validate_experiment_path(identifier, files / 'requirements.txt')
         return runtime, [str(python), '-I', '-m', 'pip', '--isolated', 'install', '--no-cache-dir',
                          '--only-binary=:all:', '--index-url', 'https://pypi.org/simple', '-r', str(requirements)], True
+    if step == 'compatibility':
+        from experiment.compatibility import PROBE_SOURCE
+        script = security.validate_experiment_path(identifier, files / 'experiment.py')
+        return runtime, [str(python), '-I', '-c', PROBE_SOURCE, str(script)], False
     if step == 'run':
         security.validate_experiment_path(identifier, files / 'experiment.py')
-        return files, [str(python), '-u', 'experiment.py'], False
+        from experiment.runtime_debug import RUN_SOURCE
+        return files, [str(python), '-u', '-c', RUN_SOURCE, 'experiment.py'], False
     raise SecurityError('Unknown execution operation.')
 
 

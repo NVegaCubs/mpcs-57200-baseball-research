@@ -143,7 +143,7 @@ class Prompts:
             'mappings.'
         ),
         AgentType.PYTHON_DEVELOPER: (
-            'Write one complete standalone Python experiment. Use typed functions, '
+            'Initially write one complete standalone Python experiment. On repair requests with a previous implementation, return exact targeted replacements under the requested response schema. Use typed functions, '
             'prefer @params and @returns docstrings and no module docstring; style is advisory. Use relative '
             'paths anchored to the script directory. No access outside that directory, '
             'credentials, shell, subprocess, dynamic execution, arbitrary code loading, '
@@ -161,7 +161,7 @@ class Prompts:
             'training-only preprocessing and tuning. For other research designs implement the approved inference, simulation or optimization procedures. Use justified scientific libraries and deterministic seeds. One '
             'coherent script, unique definitions and one entry point. Report actual '
             'machine-readable results and meaningful diagnostics. Preserve validated '
-            'behavior during targeted repairs. Never bypass sandbox, access secrets, '
+            'behavior during targeted repairs. Use actual runtime exception, installed versions and signature diagnostics; correct all analogous occurrences and do not return previously failed code. Never bypass sandbox, access secrets, '
             'install packages from generated code or fabricate results.'
         ),
         AgentType.EXPERIMENT_EVALUATOR: (

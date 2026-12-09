@@ -58,6 +58,14 @@ class WorkflowLimitTests(unittest.TestCase):
         state = self.state.model_copy(update=self.router._repair(self.state, 'bad output'))
         self.assertEqual(self.router._repair(state, 'bad output')['next_node'], Stage.FAILURE.value)
 
+    def test_changed_candidate_can_receive_same_error_feedback(self):
+        state = self.state.model_copy(update={'generated_code': 'x=1'})
+        state = state.model_copy(update=self.router._repair(state, 'bad output'))
+        state = state.model_copy(update={'generated_code': 'x=2'})
+        result = self.router._repair(state, 'bad output')
+        self.assertEqual(result['next_node'], AgentType.PYTHON_DEVELOPER.value)
+        self.assertEqual(result['repair_attempts'], 2)
+
     def test_essential_data_route(self):
         result = self.router._request_data(self.state, 'missing observation keys')
         self.assertEqual(result['next_node'], AgentType.DATA_RESEARCHER.value)

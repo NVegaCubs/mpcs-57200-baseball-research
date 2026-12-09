@@ -251,6 +251,8 @@ class ResearchState(BaseModel):
     methodology_feedback_history: list[str] = Field(default_factory=list)
     data_feedback_history: list[str] = Field(default_factory=list)
     repair_feedback_history: list[str] = Field(default_factory=list)
+    repair_failure_keys: list[str] = Field(default_factory=list)
+    failed_code_digests: list[str] = Field(default_factory=list)
     approved_design_digest: str = ''
     approved_code_digest: str = ''
     data_attempts: int = 0
@@ -292,6 +294,18 @@ class SourceSelection(BaseModel):
 class CodeSection(BaseModel):
     """One syntactically complete portion of an experiment."""
     code: str
+    dependencies: list[str] = Field(default_factory=list)
+
+
+class CodeEdit(BaseModel):
+    """Exact source fragment and its replacement."""
+    before: str
+    after: str
+
+
+class CodeRepair(BaseModel):
+    """Targeted changes to the previous approved candidate."""
+    edits: list[CodeEdit] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
 
 

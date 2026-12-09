@@ -140,9 +140,11 @@ class ExperimentExecutor:
         steps = [('Creating experiment virtual environment', 'venv')]
         if requirements.stat().st_size:
             steps.append(('Installing experiment dependencies from PyPI', 'dependencies'))
+        steps.append(('Checking installed library signatures offline', 'compatibility'))
         steps.append(('Running generated experiment offline', 'run'))
         stdout, stderr = '', ''
         code = 0
+        compatibility = {}
         try:
             for message, step in steps:
                 remaining = ceil(deadline - monotonic())
@@ -153,6 +155,17 @@ class ExperimentExecutor:
                 self.log.info('Execution', message)
                 outcome = execute_via_broker(experiment_id, step, remaining, self.log, self.cancel)
                 code = outcome['code']
+                if step == 'compatibility':
+                    from experiment.compatibility import parse_probe
+                    compatibility = parse_probe(outcome['stdout'])
+                    if compatibility:
+                        self.log.info('Execution', f"Compatibility probe inspected {compatibility.get('checked', 0)} statically resolvable calls.")
+                    elif not code:
+                        self.log.warning('Execution', 'No compatibility probe report; runtime checks remain necessary.')
+                    if compatibility.get('issues'):
+                        code = 2
+                    if code and not outcome['blocked']:
+                        outcome = dict(outcome, stderr='Library compatibility preflight:\n' + '\n'.join(compatibility.get('issues', [])) + '\n' + outcome['stderr'])
                 # Successful setup logs are already recorded in the activity log.
                 # Keep execution result streams focused on the program or failing step.
                 if step == 'run' or code or outcome['blocked']:
@@ -203,6 +216,8 @@ class ExperimentExecutor:
                       'nonempty valid JSON object to metrics.json beside experiment.py. '
                       'Write actual computed results to that exact path; printing is insufficient. '
                       f'Detected output artifacts: {artifacts!r}.\n' + stderr)
+        if status == Status.FAILED and compatibility.get('versions'):
+            stderr += '\nInstalled experiment packages: ' + ', '.join(compatibility['versions'])[:6000]
         self.log.info('Execution', f'Process finished with status {status.value}; {len(artifacts)} output files.')
         return ExecutionResult(status=status, stdout=stdout, stderr=stderr, metrics=metrics,
                                artifacts=artifacts, elapsed_seconds=monotonic()-started)

@@ -207,10 +207,15 @@ class Orchestrator:
         @returns {dict[str, Any]}: Updated repair counter and next graph node.
         """
         self.log.warning('Orchestrator', f'Code repair requested (attempt {min(state.repair_attempts + 1, Constants.MAX_REPAIR_ATTEMPTS)}/{Constants.MAX_REPAIR_ATTEMPTS}): {feedback[:1600]}')
-        if not bounded_retry(feedback, state.repair_feedback_history, state.repair_attempts, Constants.MAX_REPAIR_ATTEMPTS):
+        from experiment.compatibility import candidate_identity
+        identity = candidate_identity(state.generated_code, state.dependencies)
+        key = identity + '\n' + feedback
+        if not bounded_retry(key, state.repair_failure_keys, state.repair_attempts, Constants.MAX_REPAIR_ATTEMPTS):
             return {'error': feedback, 'next_node': Stage.FAILURE.value}
         return {'repair_attempts': state.repair_attempts + 1, 'repair_feedback': feedback,
                 'repair_feedback_history': state.repair_feedback_history + [feedback],
+                'repair_failure_keys': state.repair_failure_keys + [key],
+                'failed_code_digests': list(dict.fromkeys(state.failed_code_digests + [identity])),
                 'code_check': None, 'safety_evaluation': None, 'approved_code_digest': '',
                 'next_node': AgentType.PYTHON_DEVELOPER.value}
 
@@ -322,6 +327,13 @@ class Orchestrator:
             route.update(approved_design_digest='', approved_code_digest='')
         elif kind == AgentType.PYTHON_DEVELOPER:
             route = {'next_node': AgentType.EXPERIMENT_EVALUATOR.value, 'code_check': None, 'safety_evaluation': None, 'approved_code_digest': '', 'execution_result': None, 'results_evaluation': None}
+            from experiment.compatibility import candidate_identity
+            if state.repair_feedback and candidate_identity(current.generated_code, current.dependencies) in (state.failed_code_digests + [candidate_identity(state.generated_code, state.dependencies)]):
+                update.pop('generated_code', None)
+                update.pop('dependencies', None)
+                original = next((item for item in reversed(state.repair_feedback_history) if not item.startswith('Repair returned previously failed code')), state.repair_feedback)
+                detail = update.pop('repair_feedback', '')
+                route = self._repair(state, 'Repair returned previously failed code or only formatting changes. Correct the actual defect before retrying.\n' + (detail + '\n' if detail else '') + original[:20000])
         elif kind == AgentType.EXPERIMENT_EVALUATOR:
             assessment = normalize_approved_findings(current.experiment_evaluation)
             update['experiment_evaluation'] = assessment
@@ -602,7 +614,7 @@ class Orchestrator:
         path = self._file(state, Constants.PYTHON_FILENAME)
         code, result = self.quality.evaluate(state.generated_code, state.dependencies, path)
         if not result.passed:
-            return {'generated_code': code, 'code_check': result} | self._repair(state, '\n'.join(result.issues))
+            return {'generated_code': code, 'code_check': result} | self._repair(state.model_copy(update={'generated_code': code}), '\n'.join(result.issues))
         self._file(state, 'requirements.txt').write_text('\n'.join(state.dependencies) + '\n' if state.dependencies else '', encoding='utf-8')
         return {'generated_code': code, 'code_check': result, 'next_node': Stage.SAFETY_EVALUATION.value}
 
@@ -726,7 +738,8 @@ class Orchestrator:
             result.stderr += '\nNo verified experimental outputs remain.'
             update['error'] = result.stderr
         current = state.model_copy(update=update)
-        return update | self._repair(current, 'Execution failure:\n' + result.stderr[:4000] + '\n' + result.stderr[-8000:] + '\nProgram output (tail):\n' + result.stdout[-6000:])
+        from experiment.compatibility import execution_feedback
+        return update | self._repair(current, execution_feedback(result.stderr, result.stdout))
 
     def _report_evaluation(self, state: ResearchState) -> dict[str, Any]:
         """Audits final Markdown, including whether citation URLs are grounded in known sources.

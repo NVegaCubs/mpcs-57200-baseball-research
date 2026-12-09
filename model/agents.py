@@ -21,7 +21,7 @@ from experiment.design import verified_metric_options, design_requirements
 from experiment.catalog import catalog_context, complete_roles, mapping_schema, resolve_mappings, verified_catalog, dataset_id, complete_direct_mappings, omit_unmapped_optional
 from model.rag import RAG
 from utils.enums import AgentType, EvaluationDecision
-from utils.models import (CodeSection, DatasetSelection, DatasetAssessment, Evaluation, EvaluationResponse, ExperimentDesign,
+from utils.models import (CodeSection, CodeRepair, DatasetSelection, DatasetAssessment, Evaluation, EvaluationResponse, ExperimentDesign,
                           ResearchChunk, ResearchPlan, ResearchState, SearchQueries, SourceSelection,
                           DesignOutline)
 
@@ -604,16 +604,34 @@ class PythonDeveloper(BaseAgent):
         @params {ResearchState} state: Approved methodology and repair feedback.
         @returns {dict[str, Any]}: Complete Python source and dependency declarations.
         """
+        from model.request_policy import compact_design_context
         manifest = [{'name': item.name, 'url': item.url, 'download_url': item.download_url or item.url,
                      'path': 'data/' + item.local_path.rsplit('/', 1)[-1], 'archive_member': item.archive_member,
-                     'sha256': item.profile.get('sha256'), 'season_urls': item.season_urls, 'table_format': item.table_format,
-                     'season_retrieval': item.profile.get('season_retrieval', [])} for item in state.datasets if item.verified]
-        context = self.context(state) | {'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question),
-                                         'data_manifest': manifest,
-                                         'previous_code': state.generated_code if state.repair_feedback else '',
-                                         'previous_dependencies': state.dependencies if state.repair_feedback else []}
-        section = self.invoke(CodeSection, context,
-                              'Return one complete standalone Python implementation, not multiple sections. Style and documentation preferences are nonblocking; prioritize statistical and functional correctness. '
+                     'sha256': item.profile.get('sha256'), 'season_urls': item.season_urls, 'table_format': item.table_format}
+                    for item in state.datasets if item.verified]
+        context = compact_design_context(self.context(state))
+        context['data_manifest'] = manifest
+        if state.repair_feedback:
+            # Keep the approved design, exact schemas and previous implementation;
+            # omit duplicated histories, literature retrieval and verbose provenance.
+            context.pop('research_plan', None)
+            context.pop('user_feedback', None)
+            context['previous_code'] = state.generated_code
+            context['previous_dependencies'] = state.dependencies
+            context['repair_feedback'] = state.repair_feedback
+            context['previous_failure_summaries'] = [item.split('\n', 1)[0][:500]
+                                                     for item in state.repair_feedback_history[-3:-1]]
+            for entry in manifest:
+                entry.pop('season_urls', None)
+        else:
+            context['evidence'] = self.evidence(state.research_plan.objective if state.research_plan else state.research_question)
+        from utils.models import CodeRepair
+        from experiment.runtime_debug import apply_edits
+        repair = bool(state.repair_feedback and state.generated_code)
+        opening = ('Return exact source replacements as edits: each before fragment must occur exactly once in the current source, each after fragment is the corrected text. Apply edits in order; use sufficient surrounding lines for uniqueness. For dependency-only changes edits may be empty. '
+                   if repair else 'Return one complete standalone Python implementation, not multiple sections. ')
+        section = self.invoke(CodeRepair if repair else CodeSection, context,
+                              opening + 'Style and documentation preferences are nonblocking; prioritize statistical and functional correctness. '
                               'Use one import block, unique definitions and exactly one __main__ guard. '
                               'For predictive designs use target_feature as the outcome and ONLY predictor_features as predictors; never include key_features as predictors. For temporal predictions align observation keys to the approved horizon and use chronological validation. '
                               'Implement every approved method and applicable baseline; do not force prediction on other research designs. '
@@ -621,12 +639,19 @@ class PythonDeveloper(BaseAgent):
                               'Use cached verified data for automated offline execution; preserve the existing path and security restrictions. For multi-season bundles the cached CSV is the authoritative input; do not fetch the first URL as a substitute for the entire dataset. If missing in a manual reproduction, raise a clear error and identify the manifest season URLs. '
                               'MANDATORY OUTPUT CONTRACT: before the main function returns, write a nonempty metrics.json beside experiment.py (Path(__file__).resolve().parent / \"metrics.json\"). Use json.dump with allow_nan=False, convert NumPy scalars and arrays to native JSON types, and include actual computed statistics, evaluation results, observation counts and applicable feature rankings. Save tables and figures beside the script or in a subdirectory of that directory. Printing is not an output artifact. Do not call interactive show(). Never invent results. '
                               'Use pandas assignment df[col] = df[col].fillna(value), never chained inplace assignment. For prediction fit all imputation/scaling only on training folds using a pipeline and evaluate the baseline on identical test folds. Use serial execution (n_jobs=1 where supported). '
-                              'Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
-        code = section.code.strip().removeprefix('```python').removesuffix('```').strip()
+                              'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive targeted correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
+        if repair:
+            try:
+                code = apply_edits(state.generated_code, section.edits)
+            except ValueError as error:
+                return {'generated_code': state.generated_code, 'dependencies': state.dependencies,
+                        'repair_feedback': 'Invalid targeted edit: ' + str(error)}
+        else:
+            code = section.code.strip().removeprefix('```python').removesuffix('```').strip()
         from experiment.output_contract import complete_dependencies
         dependencies = complete_dependencies(code, section.dependencies,
                                              state.dependencies if state.repair_feedback else [])
-        return {'generated_code': code + '\n', 'dependencies': dependencies}
+        return {'generated_code': code.rstrip() + '\n', 'dependencies': dependencies}
 
 
 

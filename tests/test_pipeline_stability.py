@@ -139,7 +139,13 @@ class PipelineStabilityTests(unittest.TestCase):
             self.skipTest(f'Application dependency unavailable: {error.name}')
         self._full_pipeline(True)
 
-    def _full_pipeline(self, actual_graph):
+    def test_pipeline_repairs_incompatible_call_without_rediscovery(self):
+        self._full_pipeline(False, repair=True)
+
+    def test_pipeline_repairs_runtime_schema_with_actual_developer(self):
+        self._full_pipeline(actual_graph=False, repair="runtime")
+
+    def _full_pipeline(self, actual_graph, repair=False):
         try:
             import numpy  # noqa: F401
             import pandas  # noqa: F401
@@ -206,16 +212,64 @@ if __name__ == "__main__":
     main()
 '''
             r.agents[AgentType.PYTHON_DEVELOPER].run.return_value={'generated_code':code,'dependencies':['pandas','numpy']}
+            if repair == 'runtime':
+                from utils.models import CodeSection, CodeRepair, CodeEdit
+                # Real merge collision from a hand-written trusted fixture.
+                code = code.replace('    train = paired', '    paired = paired.merge(frame[["entity", "season", "workload"]], on=["entity", "season"], suffixes=("_observed", "_copy"))\n    paired = paired[paired["workload_observed"] > 0]\n    train = paired', 1)
+                bad = code.replace('paired["workload_observed"]', 'paired["workload"]')
+                dev = production_methods('model/agents.py', 'PythonDeveloper', {'run'}, {'CodeSection': CodeSection})
+                dev.agent_type = AgentType.PYTHON_DEVELOPER
+                base = production_methods('model/agents.py', 'BaseAgent', {'context'})
+                base.agent_type = dev.agent_type
+                dev.context = base.context
+                dev.evidence = Mock(return_value=[])
+                responses = []
+                def invoke(schema, context, task):
+                    responses.append(context)
+                    if len(responses) == 1:
+                        self.assertIs(schema, CodeSection)
+                        return CodeSection(code=bad, dependencies=['pandas','numpy'])
+                    self.assertIs(schema, CodeRepair)
+                    self.assertIn('RUNTIME_SCHEMA:', context['repair_feedback'])
+                    self.assertIn('workload_observed', context['repair_feedback'])
+                    self.assertNotIn('evidence', context)
+                    self.assertNotIn('datasets', context['experiment_design'])
+                    self.assertNotIn('season_retrieval', str(context['data_manifest']))
+                    self.assertIn('previous_code', context)
+                    if len(responses) == 2:
+                        return CodeRepair(edits=[CodeEdit(before='nonexistent fragment', after='anything')])
+                    self.assertIn('Invalid targeted edit', context['repair_feedback'])
+                    return CodeRepair(edits=[CodeEdit(before='paired["workload"]', after='paired["workload_observed"]')], dependencies=['pandas','numpy'])
+                dev.invoke = invoke
+                r.agents[AgentType.PYTHON_DEVELOPER] = dev
+            elif repair:
+                # A generic stdlib API error, followed by a cosmetic repair and a real correction.
+                code = code.replace('import json', 'import json\nfrom statistics import mean', 1).replace('    root = Path', '    assert mean([1, 2]) == 1.5\n    root = Path', 1)
+                bad = code.replace('mean([1, 2])', 'mean([1, 2], unsupported=True)')
+                r.agents[AgentType.PYTHON_DEVELOPER].run.side_effect=[
+                    {'generated_code':bad,'dependencies':['pandas','numpy']},
+                    {'generated_code':bad+'\n# cosmetic repair\n','dependencies':['numpy','pandas']},
+                    {'generated_code':code,'dependencies':['pandas','numpy']}]
+            launched = []
             # The application quality step is real; external format/lint dependencies are simulated only for this fixture.
             def quality(source,deps,path):
                 compile(source,str(path),'exec'); self.assertFalse(source_output_issues(source)); path.write_text(source)
                 return source,CheckResult(passed=True)
             r.quality=SimpleNamespace(evaluate=quality)
             def broker_fixture(identifier,step,timeout,log,cancel):
-                if step!='run': return {'code':0,'stdout':'','stderr':'','blocked':False}
+                if step not in ('compatibility','run'): return {'code':0,'stdout':'','stderr':'','blocked':False}
                 script=storage.files(identifier)/'experiment.py'
-                self.assertEqual(script.read_text(),code)
-                completed=subprocess.run([sys.executable,str(script)],cwd=script.parent,capture_output=True,text=True,timeout=30)
+                if step == 'compatibility':
+                    if not repair: return {'code':0,'stdout':'','stderr':'','blocked':False}
+                    from experiment.compatibility import PROBE_SOURCE
+                    command=[sys.executable,'-I','-c',PROBE_SOURCE,str(script)]
+                else:
+                    from experiment.runtime_debug import RUN_SOURCE
+                    if repair != 'runtime':
+                        self.assertEqual(script.read_text(),code)
+                    command=[sys.executable,'-u','-c',RUN_SOURCE,str(script)]
+                launched.append(step)
+                completed=subprocess.run(command,cwd=script.parent,capture_output=True,text=True,timeout=30)
                 return {'code':completed.returncode,'stdout':completed.stdout,'stderr':completed.stderr,'blocked':False}
             services={Stage.EVIDENCE_AUDIT:r._review_checkpoint,Stage.DESIGN_REVIEW:r._review_checkpoint,Stage.METHODOLOGY_AUDIT:r._review_checkpoint,
                       Stage.RESEARCH_APPROVAL:r._gate,Stage.DESIGN_APPROVAL:r._gate}
@@ -265,6 +319,16 @@ if __name__ == "__main__":
                         state=ResearchState.model_validate_json(state.model_copy(update=update).model_dump_json()); node=state.next_node
             self.assertEqual(state.status,Status.COMPLETED, (visited,state.error))
             self.assertEqual(visited.count(AgentType.DATA_RESEARCHER.value),1)
+            if repair == 'runtime':
+                self.assertEqual(launched, ['compatibility', 'run', 'compatibility', 'run'])
+                self.assertEqual(visited.count(AgentType.PYTHON_DEVELOPER.value), 3)
+                self.assertIn('RUNTIME_SCHEMA:', state.repair_feedback_history[0])
+                self.assertIn('Invalid targeted edit', state.repair_feedback_history[1])
+            elif repair:
+                self.assertEqual(launched, ['compatibility', 'compatibility', 'run'])
+                self.assertEqual(visited.count(AgentType.PYTHON_DEVELOPER.value), 3)
+                self.assertIn('unsupported', state.repair_feedback_history[0])
+                self.assertIn('previously failed code', state.repair_feedback_history[1])
             self.assertEqual(state.execution_result.metrics['observations'],80)
             self.assertLess(state.execution_result.metrics['mae'],1e-8)
             self.assertEqual(state.execution_result.metrics['baseline_mae'],2.0)

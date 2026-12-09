@@ -98,7 +98,8 @@ class ExecutionRoutingTests(unittest.TestCase):
                 self.assertTrue(cwd.is_relative_to(security.experiment_directory(request['id'])))
                 self.assertEqual(network, step != 'run')
                 if step == 'run':
-                    self.assertEqual(command[-2:], ['-u', 'experiment.py'])
+                    from experiment.runtime_debug import RUN_SOURCE
+                    self.assertEqual(command[-4:], ['-u', '-c', RUN_SOURCE, 'experiment.py'])
 
     def test_broker_handshake_and_blocked_preflight(self):
         with TemporaryDirectory() as directory:
