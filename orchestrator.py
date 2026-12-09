@@ -709,7 +709,7 @@ class Orchestrator:
             result.stderr += '\nNo verified experimental outputs remain.'
             update['error'] = result.stderr
         current = state.model_copy(update=update)
-        return update | self._repair(current, result.stderr[-12000:] + '\n' + result.stdout[-6000:])
+        return update | self._repair(current, 'Execution failure:\n' + result.stderr[:4000] + '\n' + result.stderr[-8000:] + '\nProgram output (tail):\n' + result.stdout[-6000:])
 
     def _report_evaluation(self, state: ResearchState) -> dict[str, Any]:
         """Audits final Markdown, including whether citation URLs are grounded in known sources.

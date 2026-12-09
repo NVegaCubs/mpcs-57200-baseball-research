@@ -20,6 +20,7 @@ from utils.security import Security
 from utils.enums import Status
 from utils.exceptions import SecurityError
 from utils.models import ExecutionResult
+from experiment.output_contract import read_metrics
 
 
 class ExperimentExecutor:
@@ -152,8 +153,13 @@ class ExperimentExecutor:
                 self.log.info('Execution', message)
                 outcome = execute_via_broker(experiment_id, step, remaining, self.log, self.cancel)
                 code = outcome['code']
-                stdout = (stdout + outcome['stdout'])[-30000:]
-                stderr = (stderr + outcome['stderr'])[-30000:]
+                # Successful setup logs are already recorded in the activity log.
+                # Keep execution result streams focused on the program or failing step.
+                if step == 'run' or code or outcome['blocked']:
+                    stdout = outcome['stdout'][-30000:]
+                    stderr = outcome['stderr'][-30000:]
+                    if step != 'run' and code:
+                        stderr = f'Execution setup failed during {step}.\n' + stderr
                 if outcome['blocked']:
                     self.log.warning('Execution', 'Automatic execution blocked: ' + outcome['stderr'])
                     return ExecutionResult(status=Status.BLOCKED, stdout=stdout, stderr='Automatic execution blocked: ' + outcome['stderr'],
@@ -178,8 +184,8 @@ class ExperimentExecutor:
                     if not isinstance(value, (dict, list)) or not value:
                         continue
                     artifacts.append(str(relative))
-                    if path.name == 'metrics.json' and isinstance(value, dict):
-                        metrics = value
+                    if relative.as_posix() == 'metrics.json':
+                        metrics = read_metrics(path)
                 elif path.suffix == '.csv':
                     with path.open('rb') as stream:
                         if stream.readline(65536).strip() and stream.readline(65536).strip():
@@ -191,9 +197,12 @@ class ExperimentExecutor:
             except (OSError, ValueError, SecurityError):
                 continue
         status = Status.CANCELLED if self.cancel.is_set() else Status.COMPLETED if code == 0 else Status.FAILED
-        if status == Status.COMPLETED and not (metrics or artifacts):
+        if status == Status.COMPLETED and not metrics:
             status = Status.FAILED
-            stderr += '\nNo verifiable structured experiment outputs were produced.'
+            stderr = ('Output contract failed: the program exited successfully but did not write a '
+                      'nonempty valid JSON object to metrics.json beside experiment.py. '
+                      'Write actual computed results to that exact path; printing is insufficient. '
+                      f'Detected output artifacts: {artifacts!r}.\n' + stderr)
         self.log.info('Execution', f'Process finished with status {status.value}; {len(artifacts)} output files.')
         return ExecutionResult(status=status, stdout=stdout, stderr=stderr, metrics=metrics,
                                artifacts=artifacts, elapsed_seconds=monotonic()-started)

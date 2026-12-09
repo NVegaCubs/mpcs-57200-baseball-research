@@ -553,7 +553,8 @@ class PythonDeveloper(BaseAgent):
                      'season_retrieval': item.profile.get('season_retrieval', [])} for item in state.datasets if item.verified]
         context = self.context(state) | {'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question),
                                          'data_manifest': manifest,
-                                         'previous_code': state.generated_code if state.repair_feedback else ''}
+                                         'previous_code': state.generated_code if state.repair_feedback else '',
+                                         'previous_dependencies': state.dependencies if state.repair_feedback else []}
         section = self.invoke(CodeSection, context,
                               'Return one complete standalone Python implementation, not multiple sections. Style and documentation preferences are nonblocking; prioritize statistical and functional correctness. '
                               'Use one import block, unique definitions and exactly one __main__ guard. '
@@ -561,9 +562,14 @@ class PythonDeveloper(BaseAgent):
                               'Implement every approved method and applicable baseline; do not force prediction on other research designs. '
                               'Use data_manifest.json next to the script with an embedded fallback for manual reproduction. If an archive member is specified, read only the named bounded member using ZipFile; never extract arbitrary paths. '
                               'Use cached verified data for automated offline execution; preserve the existing path and security restrictions. For multi-season bundles the cached CSV is the authoritative input; do not fetch the first URL as a substitute for the entire dataset. If missing in a manual reproduction, raise a clear error and identify the manifest season URLs. '
-                              'Return exact named package requirements, no URLs or shell flags.')
+                              'MANDATORY OUTPUT CONTRACT: before the main function returns, write a nonempty metrics.json beside experiment.py (Path(__file__).resolve().parent / \"metrics.json\"). Use json.dump with allow_nan=False, convert NumPy scalars and arrays to native JSON types, and include actual computed statistics, evaluation results, observation counts and applicable feature rankings. Save tables and figures beside the script or in a subdirectory of that directory. Printing is not an output artifact. Do not call interactive show(). Never invent results. '
+                              'Use pandas assignment df[col] = df[col].fillna(value), never chained inplace assignment. For prediction fit all imputation/scaling only on training folds using a pipeline and evaluate the baseline on identical test folds. Use serial execution (n_jobs=1 where supported). '
+                              'Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
         code = section.code.strip().removeprefix('```python').removesuffix('```').strip()
-        return {'generated_code': code + '\n', 'dependencies': sorted(set(section.dependencies))}
+        from experiment.output_contract import complete_dependencies
+        dependencies = complete_dependencies(code, section.dependencies,
+                                             state.dependencies if state.repair_feedback else [])
+        return {'generated_code': code + '\n', 'dependencies': dependencies}
 
 
 

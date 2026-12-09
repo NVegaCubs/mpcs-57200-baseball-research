@@ -10,6 +10,7 @@ from yapf.yapflib.yapf_api import FormatCode
 from utils.log import Log
 from utils.security import Security
 from utils.models import CheckResult
+from experiment.output_contract import source_output_issues
 
 
 class Quality:
@@ -80,6 +81,7 @@ class Quality:
         if not syntax.passed:
             return code, syntax
         issues = self.check_dependencies(dependencies).issues.copy()
+        issues.extend(source_output_issues(code))
         tree = ast.parse(code)
         definitions: set[str] = set()
         guards = 0
