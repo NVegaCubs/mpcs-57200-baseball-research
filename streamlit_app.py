@@ -11,6 +11,7 @@ from utils.presentation import (stage_views, results_ready, metric_rows, failed_
                                 stage_status, primary_error, approval_questions)
 from experiment.broker import broker_ready
 from experiment.design import feature_issues
+from experiment.diagnostics import error_report
 
 import pandas as pd
 import streamlit as st
@@ -575,10 +576,13 @@ hr {margin: .5rem 0 !important;}
         if (phase == current_phase and record.status in (Status.FAILED, Status.BLOCKED)
                 and st.session_state.get('shown_failure') != failure_key):
             st.session_state['shown_failure'] = failure_key
-            st.session_state['stage_view'] = 'Diagnostics'
+            st.session_state['stage_view'] = 'Errors'
         view = view_col.radio('Stage view', views, horizontal=True,
                               key='stage_view', label_visibility='collapsed')
         jump.markdown('<a href="#stage-bottom" target="_self">Jump to bottom</a>', unsafe_allow_html=True)
+        if view == 'Errors':
+            self._errors(record, values, active)
+            return
         if view == 'Log':
             self._stage_log(phase, active, record)
             return
@@ -977,6 +981,26 @@ hr {margin: .5rem 0 !important;}
                     st.text(entry.message)
                 if not transitions:
                     st.caption('No explicit transitions recorded.')
+
+    def _errors(self, record: ExperimentMetadata, values: dict[str, Any], active: bool) -> None:
+        """Show a single copyable report covering every processing stage."""
+        st.subheader('Experiment error report')
+        st.caption('Copy the JSON using the code block copy control. Review before sharing. '
+                   'Known credentials and raw dataset samples are excluded or redacted. No API requests are made.')
+        budget = None
+        if active:
+            budget = {'used': self.orchestrator.config.requests_used,
+                      'limit': self.orchestrator.config.max_requests}
+        else:
+            try:
+                root = Path('.checkpoints') / record.experiment_id
+                budget = {'used': json.loads(self.orchestrator.security.validate_project_path(root / 'budget.json').read_text()),
+                          'limit': json.loads(self.orchestrator.security.validate_project_path(root / 'settings.json').read_text())['max_requests']}
+            except (OSError, ValueError, KeyError, SecurityError):
+                pass
+        report = error_report(record, values, self._entries(record, active), budget,
+                              (os.environ.get('OPENAI_API_KEY', ''),))
+        st.code(report, language='json', wrap_lines=True)
 
     def _experiment_diagnostics(self, record: ExperimentMetadata, active: bool) -> None:
         """Summarize recorded experiment health without making model requests."""

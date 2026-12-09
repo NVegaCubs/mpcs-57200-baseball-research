@@ -1,0 +1,82 @@
+import hashlib
+from typing import Literal
+
+from pydantic import BaseModel, Field, create_model
+
+from utils.models import Dataset, DesignOutline, FeatureMapping, FeatureSource
+
+
+def dataset_id(dataset: Dataset) -> str:
+    """Return a stable identifier for a verified dataset's canonical URL."""
+    return 'ds_' + hashlib.sha256(dataset.url.encode()).hexdigest()[:16]
+
+
+def verified_catalog(datasets: list[Dataset]) -> dict[str, Dataset]:
+    """Expose only inspected datasets with observed source columns."""
+    return {dataset_id(item): item for item in datasets
+            if item.verified and item.profile.get('columns')}
+
+
+def catalog_context(datasets: list[Dataset]) -> list[dict]:
+    """Describe canonical identifiers and exact observed columns without acquisition URLs."""
+    return [{'dataset_id': key, 'name': item.name, 'columns': item.profile['columns'],
+             'description': item.description, 'rows': item.profile.get('rows'),
+             'profile': {k: v for k, v in item.profile.items()
+                         if k not in ('columns', 'sample', 'sha256', 'season_retrieval')}}
+            for key, item in verified_catalog(datasets).items()]
+
+
+def complete_roles(outline: DesignOutline) -> DesignOutline:
+    """Require mappings for all explicitly declared variables, including outcome and keys."""
+    features = list(dict.fromkeys(x for x in [*outline.features, *outline.predictor_features,
+                                              *outline.key_features, outline.target_feature] if x))
+    return outline.model_copy(update={'features': features})
+
+
+def mapping_schema(outline: DesignOutline, datasets: list[Dataset]) -> type[BaseModel]:
+    """Restrict model responses to the actual dataset and feature identifiers."""
+    catalog = verified_catalog(datasets)
+    if not catalog or not outline.features:
+        raise ValueError('Source mapping requires verified schemas and declared variables.')
+    dataset_ref = Literal.__getitem__(tuple(catalog))
+    feature_ref = Literal.__getitem__(tuple(outline.features))
+    source = create_model('CatalogSource', dataset_id=(dataset_ref, ...),
+                          columns=(list[str], Field(min_length=1)))
+    mapping = create_model('CatalogFeatureMapping', feature=(feature_ref, ...),
+                           dataset_id=(dataset_ref, ...), columns=(list[str], Field(min_length=1)),
+                           derivation=(str, ''), additional_sources=(list[source], Field(default_factory=list)),
+                           join_keys=(str, ''))
+    return create_model('CatalogMappings', feature_mapping=(list[mapping], Field(default_factory=list)),
+                        essential_data=(list[str], ...),
+                        unmapped_features=(list[feature_ref], Field(default_factory=list)))
+
+
+def resolve_mappings(response: BaseModel, datasets: list[Dataset]) -> tuple[list[FeatureMapping], list[str]]:
+    """Convert catalog references to trusted URLs and reject unsupported columns.
+
+    Invalid mappings are omitted with explicit diagnostics, not silently substituted.
+    """
+    catalog = verified_catalog(datasets)
+    mappings, issues = [], []
+    for item in response.feature_mapping:
+        references = [item, *item.additional_sources]
+        errors = []
+        for source in references:
+            dataset = catalog.get(source.dataset_id)
+            if dataset is None:
+                errors.append(f'{item.feature}: unknown dataset identifier {source.dataset_id}.')
+            else:
+                missing = sorted(set(source.columns) - set(dataset.profile['columns']))
+                if missing:
+                    errors.append(f'{item.feature}: {dataset.name} lacks columns {", ".join(missing)}.')
+        if errors:
+            issues.extend(errors)
+            continue
+        if item.additional_sources and (not item.join_keys.strip() or not item.derivation.strip()):
+            issues.append(f'{item.feature}: additional sources require explicit join keys and derivation.')
+            continue
+        mappings.append(FeatureMapping(feature=item.feature, dataset_url=catalog[item.dataset_id].url,
+                         columns=item.columns, derivation=item.derivation, join_keys=item.join_keys,
+                         additional_sources=[FeatureSource(dataset_url=catalog[s.dataset_id].url, columns=s.columns)
+                                             for s in item.additional_sources]))
+    return mappings, issues

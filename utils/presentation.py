@@ -17,7 +17,7 @@ def stage_views(phase: WorkflowPhase, has_decision: bool) -> list[str]:
     if phase in (WorkflowPhase.PLANNING, WorkflowPhase.METHODOLOGY) or (
             phase in (WorkflowPhase.RESEARCH, WorkflowPhase.DATA, WorkflowPhase.EVALUATION) and has_decision):
         views.append('Research decisions')
-    return views + ['Log', 'Diagnostics']
+    return views + ['Log', 'Diagnostics', 'Errors']
 
 
 def results_ready(record: ExperimentMetadata, values: dict[str, Any]) -> bool:

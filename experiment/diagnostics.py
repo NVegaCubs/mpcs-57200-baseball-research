@@ -12,7 +12,7 @@ from utils.security import Security
 _SECRET_KEYS = {'api_key', 'openai_api_key', 'authorization', 'password', 'secret',
                 'access_token', 'refresh_token', 'cookie', 'set-cookie', 'organization'}
 _OMIT_KEYS = {'sample', 'full_text', 'embedding', 'embeddings', 'api_response',
-              'request_headers', 'environment', 'environ'}
+              'request_headers', 'environment', 'environ', 'generated_code', 'final_report', 'report_text', 'raw_response'}
 
 
 def redact_text(value: str, secrets: tuple[str, ...] = ()) -> str:
@@ -79,3 +79,28 @@ def archive_diagnostics(security: Security, record: ExperimentMetadata,
                     continue
                 archive.writestr(name, diagnostic_json(value, secrets))
     return buffer.getvalue()
+
+
+def error_report(record: ExperimentMetadata, values: dict[str, Any], entries: list,
+                 budget: Any = None, secrets: tuple[str, ...] = ()) -> str:
+    """Build a copyable, experiment-wide report from recorded state and events."""
+    from experiment.design import design_contract_issues, design_requirements
+    from utils.models import ExperimentDesign
+
+    excluded = {'source_catalog', 'research_sources', 'generated_code', 'final_report',
+                'literature_review'}
+    state = {key: value for key, value in values.items() if key not in excluded}
+    state['source_counts'] = {key: len(values.get(key) or [])
+                              for key in ('source_catalog', 'research_sources', 'accepted_source_ids')}
+    design = values.get('experiment_design')
+    checks = {}
+    if design is not None:
+        try:
+            design = ExperimentDesign.model_validate(design)
+            checks = {'contract_issues': design_contract_issues(design),
+                      'essential_data': design_requirements(design)}
+        except ValueError:
+            checks = {'error': 'Saved methodology could not be validated.'}
+    return diagnostic_json({'format_version': 1, 'experiment': record,
+                            'request_budget': budget, 'methodology_checks': checks,
+                            'state': state, 'events': entries}, secrets)
