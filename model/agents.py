@@ -18,11 +18,12 @@ from model.response_validation import validation_details, saved_evaluation, fail
 from model.prompts import Prompts
 from model.clarification import valid_questions
 from experiment.design import verified_metric_options
+from experiment.catalog import catalog_context, complete_roles, mapping_schema, resolve_mappings, verified_catalog, dataset_id
 from model.rag import RAG
 from utils.enums import AgentType, EvaluationDecision
 from utils.models import (CodeSection, DatasetSelection, Evaluation, EvaluationResponse, ExperimentDesign,
                           ResearchChunk, ResearchPlan, ResearchState, SearchQueries, SourceSelection,
-                          DesignOutline, DesignMappings)
+                          DesignOutline)
 
 T = TypeVar('T', bound=BaseModel)
 
@@ -390,9 +391,12 @@ class DataResearcher(BaseAgent):
         objective = state.research_plan.objective if state.research_plan else state.research_question
         scope = objective + ' ' + (state.research_plan.approach + ' ' + ' '.join(state.research_plan.assumptions) if state.research_plan else '')
         candidates = self.baseball_data.candidates(scope + ' ' + extra + ' ' + state.data_gap + ' ' + state.user_feedback, scope=scope)
-        candidates = [item for item in candidates if item.url not in state.rejected_dataset_urls]
+        # Previously inspected inputs remain available for reassessment when the design changes.
+        prior = {item.url: item for item in state.inspected_datasets + state.datasets if item.verified}
+        candidates = list({item.url: item for item in candidates + list(prior.values())}.values())
         selection = self.invoke(DatasetSelection, {'objective': objective, 'approved_scope': scope,
                                                     'additional_data': extra,
+                                                    'existing_verified_catalog': catalog_context(state.datasets),
                                                     'candidates': [item.model_dump(mode='json') for item in candidates],
                                                     'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question)},
                                 'Select up to six candidate URLs, copied exactly from the candidate list. '
@@ -402,15 +406,15 @@ class DataResearcher(BaseAgent):
         selected_urls = list(dict.fromkeys(url for url in selection.urls if url in allowed))
         for url in selected_urls[:6]:
             if url in allowed and url not in datasets:
-                datasets[url] = self.baseball_data.inspect(allowed[url], state.experiment_id)
+                datasets[url] = prior[url] if url in prior else self.baseball_data.inspect(allowed[url], state.experiment_id)
         verified = [item for item in datasets.values() if item.verified]
         joins = self.baseball_data.join_profiles(verified, state.experiment_id)
         assessment = self.invoke(DatasetSelection, {'objective': objective, 'approved_scope': scope, 'observed_join_profiles': joins,
                                                    'datasets': [item.model_dump(mode='json') for item in datasets.values()],
-                                                   'known_gaps': ' '.join(filter(None, [state.data_gap, extra, selection.missing])),
+                                                   'previous_requests_to_reassess': list(dict.fromkeys(filter(None, [state.data_gap, extra, selection.missing]))),
                                                    'verified_metric_options': verified_metric_options(verified)},
                                  'Assess whether these actual schemas can answer the objective, including applicable join keys, coverage, observation grain and required variables. '
-                                 'Return ONLY exact URLs of inspected, verified datasets that are relevant and usable. Consider derived metrics and joins; the supplied metric options are optional reference definitions, not a feature shortlist. Retain complementary sources only when relevant. Reject unsuitable datasets even if they downloaded successfully. Set missing only when essential data are absent, not when optional metrics are unavailable. Explain partial season coverage if material.')
+                                 'Reassess each previous request against the actual inspected schemas; do not repeat a resolved gap or treat a requested source as missing when already verified. Return ONLY exact URLs of inspected, verified datasets that are relevant and usable. Consider derived metrics and joins; the supplied metric options are optional reference definitions, not a feature shortlist. Retain complementary sources only when relevant. Reject unsuitable datasets even if they downloaded successfully. Set missing only when essential data are absent, not when optional metrics are unavailable. Explain partial season coverage if material.')
         usable_urls = set(assessment.urls)
         usable = [item for item in verified if item.url in usable_urls]
         for item in verified:
@@ -441,25 +445,48 @@ class DataScientist(BaseAgent):
         # The cache identity includes current feedback and verified data content hashes.
         identity = {'context': context, 'model': self.config.model_name,
                     'inputs': [(d.url, d.profile.get('sha256')) for d in state.datasets if d.verified],
-                    'sources': state.accepted_source_ids, 'version': 1}
+                    'sources': state.accepted_source_ids, 'version': 3}
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
+        context['verified_catalog'] = catalog_context(state.datasets)
         outline = self._design_step(DesignOutline, key, context,
             'Produce the statistical design outline only. The next operation will map the selected variables to exact source columns. '
-            'Choose a feasible, concise design using verified data; specify unique snake_case features, distinct predictor, target and key roles, '
+            'Start from the observed verified catalog, not a wish list of metrics. Choose a feasible, concise design using verified data; specify unique snake_case features, distinct predictor, target and key roles, '
             'eligibility, missing data policy, temporal alignment and baselines where applicable. Classify data needs as essential, beneficial or optional; '
             'do not block on desirable covariates. Remove unsupported hypotheses and address previous feedback. Leave additional_data empty. '
             'Choose methods appropriate to the question; do not force prediction. Do not generate source mappings in this operation.',
             evidence_query=state.research_plan.objective if state.research_plan else state.research_question)
-        mapping_context = {'outline': outline.model_dump(mode='json'), 'datasets': context['datasets'],
+        outline = complete_roles(outline)
+        outline.additional_data = ''
+        catalog = verified_catalog(state.datasets)
+        mapping_context = {'outline': outline.model_dump(mode='json'),
+                           'verified_catalog': catalog_context(state.datasets),
                            'join_profiles': context.get('join_profiles', []),
-                           'verified_metric_options': context['verified_metric_options']}
-        mappings = self._design_step(DesignMappings, key, mapping_context,
-            'Map every outline feature exactly once to verified dataset URLs and exact observed columns. '
-            'Do not add or rename features. Specify derivations, units, time alignment, additional_sources and join_keys as needed. '
-            'Use only verified components and denominators; distinguish outcomes from predictors and keys. '
-            'Do not fabricate unavailable mappings. Return only feature_mapping.') if outline.features else DesignMappings()
-        design = ExperimentDesign(**outline.model_dump(), feature_mapping=mappings.feature_mapping,
-                                  datasets=[item for item in state.datasets if item.verified])
+                           'previous_feedback': state.user_feedback,
+                           'verified_metric_options': [dict(item, dataset_id=dataset_id(dataset))
+                               for item in context['verified_metric_options']
+                               for dataset in catalog.values() if dataset.url == item['dataset_url']]}
+        resolved, issues = [], []
+        if outline.features and catalog:
+            schema = mapping_schema(outline, state.datasets)
+            response = self._design_step(schema, key, mapping_context,
+                'Select dataset_id values only from the verified catalog and exact columns from that dataset. '
+                'Map each feature including the outcome and keys once. Do not invent URLs or columns, '
+                'or claim that an external table can be joined unless it is included in additional_sources. '
+                'List unmappable features in unmapped_features rather than inventing dependencies. '
+                'Reassess the outline essential_data against actual verified schemas and joins: return only genuinely '
+                'unresolved essential inputs, not datasets already present or optional enhancements. '
+                'Preserve the approved research objective and identify actual missing eligibility or outcome inputs. '
+                'A derivation must be computable entirely from the listed verified columns and sources. '
+                'Do not classify an already mapped input as missing. If a feature is unsupported, '
+                'identify the specific missing column or dependency, not the entire dataset.')
+            resolved, issues = resolve_mappings(response, state.datasets)
+            outline.essential_data = list(dict.fromkeys(response.essential_data))
+            if issues:
+                self.log.warning(self.agent_type, 'Catalog mapping rejected: ' + '; '.join(issues))
+            if response.unmapped_features:
+                self.log.warning(self.agent_type, 'Unmapped declared variables: ' + ', '.join(response.unmapped_features))
+        design = ExperimentDesign(**outline.model_dump(), feature_mapping=resolved,
+                                  datasets=list(catalog.values()))
         return {'experiment_design': design}
 
     def _design_step(self, schema: type[T], key: str, context: dict[str, Any], task: str,
