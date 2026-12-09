@@ -1,0 +1,9 @@
+[MAIN]
+py-version=3.11
+
+[FORMAT]
+max-line-length=88
+
+[MESSAGES CONTROL]
+# Data models and injected service interfaces.
+disable=missing-module-docstring,too-few-public-methods,unused-argument,too-many-instance-attributes,too-many-arguments,too-many-positional-arguments,duplicate-code,broad-exception-caught

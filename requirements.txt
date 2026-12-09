@@ -1,0 +1,16 @@
+streamlit>=1.56,<2
+langchain-core>=1,<2
+langchain-openai>=1,<2
+langgraph>=1,<2
+pydantic>=2,<3
+pylint>=3,<5
+yapf>=0.43,<1
+requests>=2.32,<3
+beautifulsoup4>=4.12,<5
+pypdf>=5,<7
+pandas>=2.2,<4
+packaging>=24,<27
+openai>=1.68,<3
+youtube-transcript-api>=1.2,<2
+fonttools>=4.50,<5
+langgraph-checkpoint-sqlite>=3,<4
