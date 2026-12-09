@@ -66,9 +66,11 @@ class CatalogHandoffTests(unittest.TestCase):
     def test_arbitrary_url_and_unverified_dataset_rejected(self):
         schema = mapping_schema(complete_roles(self.outline), [self.table])
         for ref in ['https://example.org/alternate.csv', 'ds_unverified']:
-            with self.assertRaises(ValidationError):
-                schema.model_validate({'feature_mapping': [{'feature': 'measure', 'dataset_id': ref,
-                                                            'columns': ['measure']}], 'essential_data': []})
+            response = schema.model_validate({'feature_mapping': [{'feature': 'measure', 'dataset_id': ref,
+                                                                    'columns': ['measure']}], 'essential_data': []})
+            mappings, issues = resolve_mappings(response, [self.table], ['measure'])
+            self.assertFalse(mappings)
+            self.assertTrue(issues)
 
     def test_missing_columns_and_additional_sources(self):
         schema = mapping_schema(complete_roles(self.outline), [self.table])

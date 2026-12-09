@@ -445,7 +445,7 @@ class DataScientist(BaseAgent):
         # The cache identity includes current feedback and verified data content hashes.
         identity = {'context': context, 'model': self.config.model_name,
                     'inputs': [(d.url, d.profile.get('sha256')) for d in state.datasets if d.verified],
-                    'sources': state.accepted_source_ids, 'version': 4}
+                    'sources': state.accepted_source_ids, 'version': 5}
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
         context['verified_catalog'] = catalog_context(state.datasets)
         outline = self._design_step(DesignOutline, key, context,
@@ -468,35 +468,46 @@ class DataScientist(BaseAgent):
         resolved, issues = [], []
         if outline.features and catalog:
             schema = mapping_schema(outline, state.datasets)
-            response = self._design_step(schema, key, mapping_context,
-                'Select dataset_id values only from the verified catalog and exact columns from that dataset. '
-                'Map each feature including the outcome and keys once. Do not invent URLs or columns, '
-                'or claim that an external table can be joined unless it is included in additional_sources. '
-                'List unmappable features in unmapped_features rather than inventing dependencies. '
-                'Reassess the outline essential_data against actual verified schemas and joins: return only genuinely '
-                'unresolved essential inputs, not datasets already present or optional enhancements. '
-                'Preserve the approved research objective and identify actual missing eligibility or outcome inputs. '
-                'A derivation must be computable entirely from the listed verified columns and sources. '
-                'Do not classify an already mapped input as missing. If a feature is unsupported, '
-                'identify the specific missing column or dependency, not the entire dataset.')
-            resolved, issues = resolve_mappings(response, state.datasets)
-            outline.essential_data = list(dict.fromkeys(response.essential_data))
+            response = None
+            try:
+                response = self._design_step(schema, key, mapping_context,
+                    'Select dataset_id values only from the verified catalog and exact columns from that dataset. '
+                    'Map each feature including the outcome and keys once. Do not invent URLs or columns, '
+                    'or claim that an external table can be joined unless it is included in additional_sources. '
+                    'List unmappable features in unmapped_features rather than inventing dependencies. '
+                    'Reassess the outline essential_data against actual verified schemas and joins: return only genuinely '
+                    'unresolved essential inputs, not datasets already present or optional enhancements. '
+                    'Preserve the approved research objective and identify actual missing eligibility or outcome inputs. '
+                    'A derivation must be computable entirely from the listed verified columns and sources. '
+                    'Do not classify an already mapped input as missing. If a feature is unsupported, '
+                    'identify the specific missing column or dependency, not the entire dataset.')
+                resolved, issues = resolve_mappings(response, state.datasets, outline.features)
+                outline.essential_data = list(dict.fromkeys(response.essential_data))
+            except StructuredResponseError as error:
+                self.log.warning(self.agent_type, f'Initial mapping response unavailable: {error}')
             resolved = complete_direct_mappings(outline, resolved, state.datasets)
             remaining = [f for f in outline.features if f not in {m.feature for m in resolved}]
             if remaining:
-                focused = outline.model_copy(update={'features': remaining})
-                recovery = self._design_step(mapping_schema(focused, state.datasets), key + '-recovery',
-                    mapping_context | {'missing_mappings': remaining,
-                                       'valid_mappings': [m.feature for m in resolved], 'mapping_errors': issues},
-                    'Map ONLY the missing variables. Use verified source columns and explicit derivations, including all temporal alignment keys for derived outcomes. Do not repeat valid mappings. Return essential_data only for actual missing dependencies; omitted mappings are not missing datasets.')
-                extra, extra_issues = resolve_mappings(recovery, state.datasets)
-                resolved.extend(m for m in extra if m.feature not in {x.feature for x in resolved})
-                issues.extend(extra_issues)
-                outline.essential_data = list(dict.fromkeys(outline.essential_data + recovery.essential_data))
+                focused = outline.model_copy(update={'features': remaining,
+                    'predictor_features': [f for f in outline.predictor_features if f in remaining],
+                    'key_features': [f for f in outline.key_features if f in remaining],
+                    'target_feature': outline.target_feature if outline.target_feature in remaining else ''})
+                try:
+                    recovery = self._design_step(mapping_schema(focused, state.datasets), key + '-recovery',
+                        mapping_context | {'outline': focused.model_dump(mode='json'), 'missing_mappings': remaining,
+                                           'valid_mappings': [m.model_dump(mode='json') for m in resolved],
+                                           'original_key_features': outline.key_features, 'mapping_errors': issues},
+                        'Map ONLY the missing variables. Use verified source columns and explicit derivations, including all temporal alignment keys for derived outcomes. Do not repeat valid mappings. Return essential_data only for actual missing dependencies; omitted mappings are not missing datasets.')
+                    extra, extra_issues = resolve_mappings(recovery, state.datasets, remaining)
+                    resolved.extend(m for m in extra if m.feature not in {x.feature for x in resolved})
+                    issues.extend(extra_issues)
+                    outline.essential_data = list(dict.fromkeys(outline.essential_data + recovery.essential_data))
+                except StructuredResponseError as error:
+                    self.log.warning(self.agent_type, f'Mapping recovery unavailable; retaining validated mappings: {error}')
             outline = omit_unmapped_optional(outline, resolved)
             if issues:
                 self.log.warning(self.agent_type, 'Catalog mapping rejected: ' + '; '.join(issues))
-            if response.unmapped_features:
+            if response is not None and response.unmapped_features:
                 self.log.warning(self.agent_type, 'Unmapped declared variables: ' + ', '.join(response.unmapped_features))
         design = ExperimentDesign(**outline.model_dump(), feature_mapping=resolved,
                                   datasets=list(catalog.values()))

@@ -16,6 +16,7 @@ from experiment.design import (design_contract_issues, design_requirements,
                                verified_metric_options)
 from model.request_policy import compact_design_context
 from utils.constants import Constants
+from utils.exceptions import StructuredResponseError
 from utils.enums import AgentType, DatasetSource, EvaluationDecision, Stage, Status, UserDecision
 from utils.models import Approval, Dataset, DesignOutline, Evaluation, ExperimentDesign, ResearchState
 from utils.workflow import (execution_succeeded, design_digest, normalize_approved_findings,
@@ -61,6 +62,9 @@ class MethodologyRecoveryTests(unittest.TestCase):
             items = recovered if len(calls) == 3 else initial
             if len(calls) == 3:
                 self.assertIn(outline.target_feature, context['missing_mappings'])
+                self.assertEqual(context['outline']['features'], context['missing_mappings'])
+                if isinstance(items, Exception):
+                    raise items
             return schema.model_validate({'feature_mapping': items, 'essential_data': outline.essential_data})
         agent._design_step = step
         state = ResearchState(research_question=outline.objective, datasets=[table])
@@ -109,6 +113,21 @@ class MethodologyRecoveryTests(unittest.TestCase):
         self.assertTrue(any('future_outcome' in issue for issue in design_contract_issues(design)))
         design.essential_data.append('unavailable population table')
         self.assertEqual(design_requirements(design), ['unavailable population table'])
+
+    def test_recovery_ignores_out_of_scope_and_invalid_rows(self):
+        _, design, _ = self.run_agent(self.table, self.outline, [self.mapping('measure')], [
+            self.mapping('measure'), self.mapping('invented', ['measure']),
+            {'feature':'empty','dataset_id':'unknown','columns':['empty']},
+            self.mapping('future_outcome',['entity','season','outcome'],'join on entity and season+1')])
+        self.assertEqual(design_contract_issues(design), [])
+        self.assertEqual(len([m for m in design.feature_mapping if m.feature == 'measure']), 1)
+        self.assertNotIn('invented', [m.feature for m in design.feature_mapping])
+
+    def test_failed_recovery_preserves_valid_mapping_and_blocks_missing_target(self):
+        _, design, _ = self.run_agent(self.table, self.outline, [self.mapping('measure')],
+            StructuredResponseError('CatalogMappings: feature_mapping: literal_error'))
+        self.assertIn('measure', [m.feature for m in design.feature_mapping])
+        self.assertTrue(any('future_outcome' in issue for issue in design_contract_issues(design)))
 
     def test_empty_and_ambiguous_sources_not_inferred(self):
         duplicate = self.table.model_copy(update={'url':'https://example.org/other.csv'})

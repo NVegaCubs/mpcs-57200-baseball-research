@@ -1,5 +1,4 @@
 import hashlib
-from typing import Literal
 
 from pydantic import BaseModel, Field, create_model
 
@@ -35,16 +34,17 @@ def complete_roles(outline: DesignOutline) -> DesignOutline:
 
 
 def mapping_schema(outline: DesignOutline, datasets: list[Dataset]) -> type[BaseModel]:
-    """Restrict model responses to the actual dataset and feature identifiers."""
+    """Parse proposed mappings; enforce catalog membership independently for each row."""
     catalog = verified_catalog(datasets)
     if not catalog or not outline.features:
         raise ValueError('Source mapping requires verified schemas and declared variables.')
-    dataset_ref = Literal.__getitem__(tuple(catalog))
-    feature_ref = Literal.__getitem__(tuple(outline.features))
+    # Validate references per row after parsing, so one invalid identifier cannot discard valid rows.
+    dataset_ref = str
+    feature_ref = str
     source = create_model('CatalogSource', dataset_id=(dataset_ref, ...),
-                          columns=(list[str], Field(min_length=1)))
+                          columns=(list[str], Field(default_factory=list)))
     mapping = create_model('CatalogFeatureMapping', feature=(feature_ref, ...),
-                           dataset_id=(dataset_ref, ...), columns=(list[str], Field(min_length=1)),
+                           dataset_id=(dataset_ref, ...), columns=(list[str], Field(default_factory=list)),
                            derivation=(str, ''), additional_sources=(list[source], Field(default_factory=list)),
                            join_keys=(str, ''))
     return create_model('CatalogMappings', feature_mapping=(list[mapping], Field(default_factory=list)),
@@ -52,7 +52,7 @@ def mapping_schema(outline: DesignOutline, datasets: list[Dataset]) -> type[Base
                         unmapped_features=(list[feature_ref], Field(default_factory=list)))
 
 
-def resolve_mappings(response: BaseModel, datasets: list[Dataset]) -> tuple[list[FeatureMapping], list[str]]:
+def resolve_mappings(response: BaseModel, datasets: list[Dataset], allowed_features: list[str] | None = None) -> tuple[list[FeatureMapping], list[str]]:
     """Convert catalog references to trusted URLs and reject unsupported columns.
 
     Invalid mappings are omitted with explicit diagnostics, not silently substituted.
@@ -60,12 +60,17 @@ def resolve_mappings(response: BaseModel, datasets: list[Dataset]) -> tuple[list
     catalog = verified_catalog(datasets)
     mappings, issues = [], []
     for item in response.feature_mapping:
+        if allowed_features is not None and item.feature not in allowed_features:
+            issues.append("Mapping returned outside the requested feature set; ignored.")
+            continue
         references = [item, *item.additional_sources]
         errors = []
         for source in references:
+            if not source.columns:
+                errors.append(f'{item.feature}: source columns are missing.')
             dataset = catalog.get(source.dataset_id)
             if dataset is None:
-                errors.append(f'{item.feature}: unknown dataset identifier {source.dataset_id}.')
+                errors.append(f'{item.feature}: unknown dataset identifier.')
             else:
                 missing = sorted(set(source.columns) - usable_columns(dataset))
                 if missing:
