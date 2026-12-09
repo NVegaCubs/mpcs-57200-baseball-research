@@ -90,15 +90,22 @@ def resolve_mappings(response: BaseModel, datasets: list[Dataset], allowed_featu
 
 def complete_direct_mappings(outline: DesignOutline, mappings: list[FeatureMapping],
                              datasets: list[Dataset]) -> list[FeatureMapping]:
-    """Fill exact unambiguous raw-column references, never derived outcomes or joins."""
+    """Map unique raw columns, including explicit essential inputs outside the feature list.
+
+    Register recovered essential inputs in the outline without making them predictors.
+    Never infer derived outcomes or joins.
+    """
     result = list(mappings)
     mapped = {m.feature for m in result}
-    for feature in outline.features:
+    candidates = list(dict.fromkeys(outline.features + outline.essential_data))
+    for feature in candidates:
         if feature in mapped or feature == outline.target_feature:
             continue
         matches = [d for d in verified_catalog(datasets).values() if feature in usable_columns(d)]
         if len(matches) == 1:
             result.append(FeatureMapping(feature=feature, dataset_url=matches[0].url, columns=[feature]))
+            if feature not in outline.features:
+                outline.features.append(feature)
     return result
 
 

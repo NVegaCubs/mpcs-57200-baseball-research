@@ -135,6 +135,24 @@ class MethodologyRecoveryTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertNotIn('empty', catalog_context([self.table])[0]['columns'])
 
+    def test_essential_input_outside_declared_features(self):
+        outline = self.outline.model_copy(deep=True)
+        outline.features.remove('outcome')
+        _, design, _ = self.run_agent(self.table, outline, [self.mapping('measure')],
+            [self.mapping('future_outcome', ['entity','season','outcome'], 'join on entity and season+1')])
+        self.assertIn('outcome', design.features)
+        self.assertNotIn('outcome', design.predictor_features)
+        self.assertEqual(design_requirements(design), [])
+        self.assertEqual(design_contract_issues(design), [])
+
+    def test_essential_input_empty_or_ambiguous_remains_unresolved(self):
+        outline = self.outline.model_copy(update={'essential_data': ['empty', 'absent', 'outcome']})
+        duplicate = self.table.model_copy(update={'url': 'https://example.org/other.csv'})
+        mappings = complete_direct_mappings(outline, [], [self.table, duplicate])
+        self.assertFalse(mappings)
+        design = ExperimentDesign(**outline.model_dump(), datasets=[self.table, duplicate], feature_mapping=mappings)
+        self.assertEqual(set(design_requirements(design)), {'empty', 'absent', 'outcome'})
+
     def test_mixed_predictive_label_still_validates_roles(self):
         design = ExperimentDesign(**self.outline.model_dump(), datasets=[self.table])
         design.predictor_features.append('entity')

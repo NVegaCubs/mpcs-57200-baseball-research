@@ -445,7 +445,7 @@ class DataScientist(BaseAgent):
         # The cache identity includes current feedback and verified data content hashes.
         identity = {'context': context, 'model': self.config.model_name,
                     'inputs': [(d.url, d.profile.get('sha256')) for d in state.datasets if d.verified],
-                    'sources': state.accepted_source_ids, 'version': 5}
+                    'sources': state.accepted_source_ids, 'version': 6}
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
         context['verified_catalog'] = catalog_context(state.datasets)
         outline = self._design_step(DesignOutline, key, context,
@@ -504,11 +504,13 @@ class DataScientist(BaseAgent):
                     outline.essential_data = list(dict.fromkeys(outline.essential_data + recovery.essential_data))
                 except StructuredResponseError as error:
                     self.log.warning(self.agent_type, f'Mapping recovery unavailable; retaining validated mappings: {error}')
+            resolved = complete_direct_mappings(outline, resolved, state.datasets)
             outline = omit_unmapped_optional(outline, resolved)
             if issues:
                 self.log.warning(self.agent_type, 'Catalog mapping rejected: ' + '; '.join(issues))
-            if response is not None and response.unmapped_features:
-                self.log.warning(self.agent_type, 'Unmapped declared variables: ' + ', '.join(response.unmapped_features))
+            remaining = [f for f in outline.features if f not in {m.feature for m in resolved}]
+            if remaining:
+                self.log.warning(self.agent_type, 'Unmapped declared variables: ' + ', '.join(remaining))
         design = ExperimentDesign(**outline.model_dump(), feature_mapping=resolved,
                                   datasets=list(catalog.values()))
         design.essential_data = design_requirements(design)
