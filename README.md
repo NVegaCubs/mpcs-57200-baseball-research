@@ -143,3 +143,80 @@ application's progress and inspect the research findings,
 datasets, generated Python code, experimental results,
 figures, and diagnostic information through the Streamlit
 interface.
+
+## Responsible AI
+
+Responsible AI considerations are integrated throughout the
+research workflow rather than being addressed only after an
+experiment has been completed.
+
+The application uses a dedicated Responsible AI Evaluator
+that independently assesses the work performed by other
+agents. The evaluator considers six areas of responsible AI:
+
+- **Privacy and security:** Whether data is obtained and
+  handled appropriately and whether the proposed experiment
+  introduces unnecessary privacy or security risks.
+- **Fairness:** Whether the data, sampling decisions, or
+  statistical methodology introduce potential biases.
+- **Explainability:** Whether the methodology, model behavior,
+  and experimental findings can be reasonably explained.
+- **Robustness:** Whether the methodology adequately addresses
+  missing data, validation, uncertainty, and the reliability
+  of the experimental results.
+- **Transparency:** Whether assumptions, data sources,
+  methodological decisions, and limitations are documented.
+- **Governance:** Whether the investigation follows the
+  approved research scope and established application
+  safeguards.
+
+### Responsible AI evaluation
+
+The Responsible AI Evaluator is incorporated at three points
+throughout the research workflow:
+
+1. **Evidence and data:** Evaluates the quality, provenance,
+   suitability, and potential biases of the collected
+   research and datasets before methodology development.
+
+2. **Methodology:** Evaluates the proposed statistical
+   methodology, including potential biases, data leakage,
+   validation strategies, model interpretability, and
+   methodological limitations before user approval.
+
+3. **Results:** Evaluates the experimental findings, their
+   interpretation, potential limitations, and whether the
+   conclusions are supported by the actual results.
+
+The evaluator receives the relevant information from the
+application's shared state. Its assessments are returned as
+structured responses that can inform the orchestrator's
+routing decisions. Issues identified during an evaluation
+can cause the workflow to return to an earlier phase for
+correction.
+
+### Application safeguards
+
+Responsible AI is also addressed through safeguards that
+are implemented independently of the LLM:
+
+- Human approval of the research plan and statistical
+  methodology.
+- Independent evaluation of research, methodology, generated
+  code, and experimental results.
+- Local execution of generated Python code in an isolated
+  environment without network access or API credentials.
+- Code quality, library compatibility, and security
+  validation before execution.
+- Verification of actual experimental outputs before
+  results evaluation and report generation.
+- Documentation of data sources, dataset checksums,
+  methodological decisions, and experimental limitations.
+- Bounded correction loops and a maximum of 100 OpenAI
+  API requests per experiment.
+
+These safeguards are intended to reduce the risks associated
+with autonomous research and code generation. They do not
+guarantee that the application produces statistically valid,
+unbiased, or entirely accurate findings. Human review remains
+an important part of the research process.
