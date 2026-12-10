@@ -757,13 +757,8 @@ class Orchestrator:
         if not execution_succeeded(state.execution_result):
             return {'error': 'Report audit prevented: no verified successful execution.', 'next_node': Stage.FAILURE.value}
         result = normalize_approved_findings(evaluator.audit(state, 'final report'))
-        allowed = {item.url for item in state.research_sources if item.id in state.accepted_source_ids} | {item.url for item in state.datasets if item.verified}
-        allowed |= {url for item in state.datasets if item.verified for url in item.season_urls}
-        allowed |= {item.attribution_url for item in state.datasets if item.attribution_url} | {item.download_url for item in state.datasets if item.verified and item.download_url}
-        links = set(re.findall(r'https://[^\s)\]>]+', state.final_report))
-        unknown = {url.rstrip('.,;') for url in links} - allowed
-        if unknown:
-            result.issues.append('Unverified report URLs: ' + ', '.join(sorted(unknown)))
+        from experiment.report_citations import citation_issues
+        result.issues.extend(citation_issues(state))
         if not state.final_report.strip():
             result.issues.append('Report is empty.')
         if self._approved(result):
@@ -934,6 +929,43 @@ class Orchestrator:
                 with self._view_lock:
                     self._visible = dict(snapshot.values)
                 self.log.info('Orchestrator', 'Restored blocked execution for a new confinement attempt.')
+        # A single migration recovery for terminal citation-only failures. Preserve
+        # the original request and transition counters, and do not execute code again.
+        if not snapshot.next and record.status == Status.FAILED and record.failure_phase == WorkflowPhase.EVALUATION:
+            from experiment.output_contract import inspect_metrics
+            audit = state.report_evaluation
+            if (state.report_attempts == Constants.MAX_REPAIR_ATTEMPTS
+                    and state.error.startswith('Final report audit failed: Unverified report URLs:')
+                    and audit and audit.decision == EvaluationDecision.APPROVE
+                    and not audit.blocking_issues and audit.issues
+                    and all(issue.startswith('Unverified report URLs:') for issue in audit.issues)
+                    and execution_succeeded(state.execution_result)
+                    and self._approved(state.results_evaluation)
+                    and self._approved(state.responsible_ai_evaluation)
+                    and state.approved_design_digest and state.approved_design_digest == design_digest(state.experiment_design)
+                    and state.approved_code_digest and state.approved_code_digest == code_digest(state.generated_code, state.dependencies)
+                    and state.code_check and state.code_check.passed and self._approved(state.safety_evaluation)
+                    and self.config.requests_used < self.config.max_requests - 1
+                    and state.workflow_transitions < Constants.MAX_WORKFLOW_TRANSITIONS - 2):
+                metrics, issue = inspect_metrics(self._file(state, 'metrics.json'))
+                if (issue or not metrics or metrics != state.execution_result.metrics
+                        or self._file(state, Constants.PYTHON_FILENAME).read_text(encoding='utf-8') != state.generated_code):
+                    raise ValueError('Saved results or approved source changed; cannot resume final report safely.')
+                self._prepare_data(state, copy_data=False)
+                self.graph.update_state(self.graph_config, {
+                    'status': Status.RUNNING, 'error': '',
+                    'report_attempts': state.report_attempts + 1,
+                    'user_feedback': 'Correct citations using the supplied catalog. ' + '\n'.join(audit.issues),
+                    'report_evaluation': None, 'next_node': AgentType.RESEARCH_WRITER.value,
+                    }, as_node=AgentType.RESPONSIBLE_AI_EVALUATOR.value)
+                snapshot = self.snapshot()
+                if tuple(snapshot.next) != (AgentType.RESEARCH_WRITER.value,):
+                    raise ValueError('Unable to reopen the final report checkpoint safely.')
+                self._checkpoint.path('terminal.json').unlink(missing_ok=True)
+                self.record.failure_phase = None
+                with self._view_lock:
+                    self._visible = dict(snapshot.values)
+                self.log.info('Orchestrator', 'Reopened citation-only report failure; preserved verified execution and budgets.')
         # Older versions could discard a verified input merely because other inputs
         # were absent. Reopen only that legacy data-discovery failure for review.
         if (not snapshot.next and record.status == Status.FAILED

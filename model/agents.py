@@ -627,11 +627,15 @@ class PythonDeveloper(BaseAgent):
             context['evidence'] = self.evidence(state.research_plan.objective if state.research_plan else state.research_question)
         from utils.models import CodeRepair
         from experiment.runtime_debug import apply_edits
+        from experiment.compatibility import candidate_identity
+        from experiment.output_contract import complete_dependencies
+
         repair = bool(state.repair_feedback and state.generated_code)
-        opening = ('Return exact source replacements as edits: each before fragment must occur exactly once in the current source, each after fragment is the corrected text. Apply edits in order; use sufficient surrounding lines for uniqueness. For dependency-only changes edits may be empty. '
-                   if repair else 'Return one complete standalone Python implementation, not multiple sections. ')
-        section = self.invoke(CodeRepair if repair else CodeSection, context,
-                              opening + 'Style and documentation preferences are nonblocking; prioritize statistical and functional correctness. '
+        previous = state.dependencies if repair else []
+        rejected = set(state.failed_code_digests)
+        if repair:
+            rejected.add(candidate_identity(state.generated_code, state.dependencies))
+        instructions = ('Style and documentation preferences are nonblocking; prioritize statistical and functional correctness. '
                               'Use one import block, unique definitions and exactly one __main__ guard. '
                               'For predictive designs use target_feature as the outcome and ONLY predictor_features as predictors; never include key_features as predictors. For temporal predictions align observation keys to the approved horizon and use chronological validation. '
                               'Implement every approved method and applicable baseline; do not force prediction on other research designs. '
@@ -639,18 +643,42 @@ class PythonDeveloper(BaseAgent):
                               'Use cached verified data for automated offline execution; preserve the existing path and security restrictions. For multi-season bundles the cached CSV is the authoritative input; do not fetch the first URL as a substitute for the entire dataset. If missing in a manual reproduction, raise a clear error and identify the manifest season URLs. '
                               'MANDATORY OUTPUT CONTRACT: before the main function returns, write a nonempty metrics.json beside experiment.py (Path(__file__).resolve().parent / \"metrics.json\"). Use json.dump with allow_nan=False, convert NumPy scalars and arrays to native JSON types, and include actual computed statistics, evaluation results, observation counts and applicable feature rankings. Save tables and figures beside the script or in a subdirectory of that directory. Printing is not an output artifact. Do not call interactive show(). Never invent results. '
                               'Use pandas assignment df[col] = df[col].fillna(value), never chained inplace assignment. For prediction fit all imputation/scaling only on training folds using a pipeline and evaluate the baseline on identical test folds. Use serial execution (n_jobs=1 where supported). '
-                              'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive targeted correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
-        if repair:
+                              'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
+
+        # One targeted attempt, followed by a different response contract if it
+        # cannot produce a new executable candidate. On later repair rounds,
+        # regenerate directly rather than repeat an unsuccessful strategy.
+        if repair and state.repair_attempts <= 1:
             try:
+                section = self.invoke(CodeRepair, context,
+                    'Return exact source replacements as edits: each before fragment must occur exactly once in the current source. Apply edits in order. For dependency-only changes edits may be empty, but at least one requirement must change. ' + instructions)
                 code = apply_edits(state.generated_code, section.edits)
-            except ValueError as error:
-                return {'generated_code': state.generated_code, 'dependencies': state.dependencies,
-                        'repair_feedback': 'Invalid targeted edit: ' + str(error)}
+                dependencies = complete_dependencies(code, section.dependencies, previous)
+                if candidate_identity(code, dependencies) in rejected:
+                    raise ValueError('Targeted repair made no substantive change or repeated a failed candidate.')
+                compile(code, '<candidate>', 'exec')
+                return {'generated_code': code.rstrip() + '\n', 'dependencies': dependencies}
+            except (ValueError, SyntaxError, StructuredResponseError) as error:
+                context['targeted_repair_failure'] = str(error)[:1000]
+                context['repair_feedback'] = state.repair_feedback + '\nTargeted repair rejected: ' + str(error)[:1000]
+                self.log.warning(self.agent_type, 'Targeted repair rejected; switching to complete-source regeneration.')
+        if repair:
+            opening = ('Return a complete corrected standalone Python script in the code field, NOT edits or a diff. The previous implementation is provided only as reference. Resolve the original failure, including every analogous occurrence; do not copy failed source unchanged. Preserve all approved methodology and outputs. ')
         else:
+            opening = 'Return one complete standalone Python implementation, not multiple sections. '
+        try:
+            section = self.invoke(CodeSection, context, opening + instructions)
             code = section.code.strip().removeprefix('```python').removesuffix('```').strip()
-        from experiment.output_contract import complete_dependencies
-        dependencies = complete_dependencies(code, section.dependencies,
-                                             state.dependencies if state.repair_feedback else [])
+            dependencies = complete_dependencies(code, section.dependencies, previous)
+            if repair:
+                if not code or candidate_identity(code, dependencies) in rejected:
+                    raise ValueError('Complete-source regeneration returned empty or previously failed code.')
+                compile(code, '<candidate>', 'exec')
+        except (ValueError, SyntaxError, StructuredResponseError) as error:
+            if not repair:
+                raise
+            return {'generated_code': state.generated_code, 'dependencies': state.dependencies,
+                    'repair_feedback': 'Complete-source repair rejected: ' + str(error)[:1000]}
         return {'generated_code': code.rstrip() + '\n', 'dependencies': dependencies}
 
 
@@ -758,7 +786,33 @@ class ResearchWriter(BaseAgent):
         @params {ResearchState} state: Research, methodology, results and approved limitations.
         @returns {dict[str, Any]}: Draft Markdown report, not yet released.
         """
-        return {'final_report': self.text(self.context(state) | {'evidence': self.evidence(state.research_plan.objective if state.research_plan else state.research_question),
-                                                                 'previous_report': state.final_report},
-                                           'Use only actual artifacts listed in execution_result. If blocked, say not run. '
-                                           'Include brief dependency installation and execution instructions.')}
+        from experiment.report_citations import citation_catalog, render_citations
+        catalog = citation_catalog(state)
+        context = self.context(state)
+        context['research_sources'] = [
+            {'citation_id': 'source-' + paper.id, 'title': paper.title,
+             'authors': paper.authors, 'publication_year': paper.publication_year,
+             'abstract': paper.abstract, 'retrieval_status': paper.retrieval_status}
+            for paper in state.research_sources if 'source-' + paper.id in catalog]
+        context['citation_catalog'] = catalog
+        # The evidence itself is retained; large retrieval logs are not needed for writing.
+        for dataset in context.get('datasets', []):
+            dataset.pop('profile', None)
+            dataset.pop('season_urls', None)
+        design = context.get('experiment_design')
+        if design:
+            design.pop('datasets', None)
+        context['previous_report'] = state.final_report
+        context['evidence'] = [
+            {'citation_id': 'source-' + item['chunk']['source_id'],
+             'text': item['chunk']['text'], 'similarity': item['similarity']}
+            for item in self.evidence(state.research_plan.objective if state.research_plan else state.research_question)
+            if 'source-' + item['chunk']['source_id'] in catalog]
+        draft = self.text(context, 'Use only actual artifacts listed in execution_result. '
+                          'Include brief dependency installation and execution instructions. '
+                          'For every external citation use only [[cite:IDENTIFIER]] with an exact key '
+                          'from citation_catalog. Never write a raw URL or reconstruct a URL, even if '
+                          'it appears in prior feedback or literature. If no accepted source supports '
+                          'a claim, omit the claim or explicitly describe the evidence limitation. '
+                          'Resolve every prior report audit issue. Do not alter computed results.')
+        return {'final_report': render_citations(draft, catalog)}
