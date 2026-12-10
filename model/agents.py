@@ -625,8 +625,9 @@ class PythonDeveloper(BaseAgent):
             context['previous_code'] = state.generated_code
             context['previous_dependencies'] = state.dependencies
             context['repair_feedback'] = state.repair_feedback
-            context['previous_failure_summaries'] = [item.split('\n', 1)[0][:500]
-                                                     for item in state.repair_feedback_history[-3:-1]]
+            context['previous_failure_summaries'] = [item[:12000]
+                                                     for item in state.repair_feedback_history[-6:]
+                                                     if item != state.repair_feedback]
             for entry in manifest:
                 entry.pop('season_urls', None)
         else:
@@ -649,7 +650,7 @@ class PythonDeveloper(BaseAgent):
                               'Use cached verified data for automated offline execution; preserve the existing path and security restrictions. For multi-season bundles the cached CSV is the authoritative input; do not fetch the first URL as a substitute for the entire dataset. If missing in a manual reproduction, raise a clear error and identify the manifest season URLs. '
                               'MANDATORY OUTPUT CONTRACT: before the main function returns, write a nonempty metrics.json beside experiment.py (Path(__file__).resolve().parent / \"metrics.json\"). Use json.dump with allow_nan=False, convert NumPy scalars and arrays to native JSON types, and include actual computed statistics, evaluation results, observation counts and applicable feature rankings. Save tables and figures beside the script or in a subdirectory of that directory. Printing is not an output artifact. Do not call interactive show(). Never invent results. '
                               'Use pandas assignment df[col] = df[col].fillna(value), never chained inplace assignment. For prediction fit all imputation/scaling only on training folds using a pipeline and evaluate the baseline on identical test folds. Use serial execution (n_jobs=1 where supported). '
-                              'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
+                              'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Trace each derived feature to its mapped raw inputs and create it before any selection, filter, merge or model references it. Check the complete sequence of dataframe transformations against actual schemas. Retain fixes for all earlier exceptions in previous_failure_summaries. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
 
         # One targeted attempt, followed by a different response contract if it
         # cannot produce a new executable candidate. On later repair rounds,
