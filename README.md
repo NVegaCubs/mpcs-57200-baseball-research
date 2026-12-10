@@ -127,7 +127,9 @@ A clear design decision was to have multiple agents working together instead of 
 
 Another design decision was to dynamically construct the RAG corpus based on the research question rather than predefining the corpus. The main motivation behind this was that the research that is specific and useful for one experiment could be entirely different from the research that would be useful for another experiment. I felt that making the app dynamic and useful across a wide range of research questions was a good approach.
 
-### Response AI
+### Responsible AI
+
+I decided to have the Responsible AI agent evaluate the datasets, proposed methodology, and final results. This allows potential issues to be identified and addressed earlier in the experiment rather than after the experiment has already been conducted.
 
 ### Experiment Tracking and Checkpointing
 
