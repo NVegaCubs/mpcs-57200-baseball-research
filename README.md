@@ -14,7 +14,36 @@ In order to accomplish this goal, the project uses LangChain and LangGraph. The 
 
 I was inspired to create this project based on ongoing developments at my place of work. We have been recently creating an internal RAG for all of our documents that stakeholders can quickly use. We do not have an experimental tool that allows a user to run experiments, but would like to do so in the future. I am thinking about potentially pointing them at this repo!
 
-## How the app Works
+## Table of Contents
+
+- [Demonstration Video](#demonstration-video)
+- [How to Run the Application](#how-to-run-the-application)
+- [Project Overview](#project-overview)
+- [How the Application Works](#how-the-application-works)
+- [Design Decisions](#design-decisions)
+- [Paths Not Taken](#paths-not-taken)
+- [Limitations](#limitations)
+- [Challenges](#challenges)
+
+## Demonstration Video
+
+*Demonstration video coming soon.*
+
+## How to Run the Application
+
+On macOS, navigate to the project directory and run the following commands:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --no-cache-dir -r requirements.txt
+export OPENAI_API_KEY="api-key"
+python run.py
+```
+
+The application requires an OpenAI API key.
+
+## How the Application Works
 
 As said above, the app uses ten agents that work in conjunction with each other. Below is an overview of each agent, its responsibilities, and how that agent interacts with other agents in the workflow.
 
@@ -97,6 +126,8 @@ A clear design decision was to have multiple agents working together instead of 
 ### Dynamic RAG
 
 Another design decision was to dynamically construct the RAG corpus based on the research question rather than predefining the corpus. The main motivation behind this was that the research that is specific and useful for one experiment could be entirely different from the research that would be useful for another experiment. I felt that making the app dynamic and useful across a wide range of research questions was a good approach.
+
+### Response AI
 
 ### Experiment Tracking and Checkpointing
 
