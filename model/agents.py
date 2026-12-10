@@ -52,6 +52,10 @@ class BaseAgent(ABC):
 
     def invoke(self, schema: type[T], context: dict[str, Any], task: str = '') -> T:
         """Retry schema and transient failures once within the shared budget."""
+        if schema is Evaluation:
+            task += ('\nThe dimensions field must be an object mapping dimension names to plain text strings. '
+                     'Do not use nested objects, arrays, scores, or booleans as dimension values. '
+                     'Use blocking_issues and decision explicitly for any blocking finding.')
         correction = ''
         for attempt in range(2):
             try:
@@ -163,6 +167,8 @@ class BaseAgent(ABC):
             AgentType.RESEARCH_WRITER: data | design | results | {'literature_review', 'report_evaluation'},
         }
         context = state.model_dump(mode='json', include=common | fields[self.agent_type])
+        if self.agent_type == AgentType.EXPERIMENT_EVALUATOR:
+            context = compact_design_context(context)
         if self.agent_type in (AgentType.RESEARCH_WRITER, AgentType.RESPONSIBLE_AI_EVALUATOR):
             context['research_sources'] = [paper.model_dump(mode='json', exclude={'full_text'})
                 for paper in state.research_sources if paper.id in state.accepted_source_ids]

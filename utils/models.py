@@ -1,7 +1,8 @@
+import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from utils.enums import (AgentType, DatasetSource, EvaluationDecision,
                          LogLevel, QuestionType, ResearchSource, Status,
@@ -159,6 +160,16 @@ class EvaluationContent(BaseModel):
     correction_area: str = ''
     dimensions: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator('dimensions', mode='before')
+    @classmethod
+    def normalize_dimensions(cls, value: Any) -> Any:
+        """Preserve structured assessment details in the saved text mapping."""
+        if not isinstance(value, dict):
+            return value
+        return {key: item if isinstance(item, str) else json.dumps(
+            item, ensure_ascii=False, sort_keys=True, allow_nan=False)
+                for key, item in value.items()}
+
 
 class EvaluationResponse(EvaluationContent):
     """Model output without application-controlled provenance."""
@@ -305,8 +316,8 @@ class CodeEdit(BaseModel):
 
 class CodeRepair(BaseModel):
     """Targeted changes to the previous approved candidate."""
-    edits: list[CodeEdit] = Field(default_factory=list)
-    dependencies: list[str] = Field(default_factory=list)
+    edits: list[CodeEdit] = Field(description="Exact source replacements; empty only for a substantive dependency change.")
+    dependencies: list[str] = Field(description="Named package requirements, including any changed requirements.")
 
 
 class DatasetSelection(BaseModel):

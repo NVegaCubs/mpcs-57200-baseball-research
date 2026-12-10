@@ -1,3 +1,4 @@
+import json
 import unittest
 from pydantic import ValidationError
 from model.response_validation import (failed_source, failed_synthesis, saved_evaluation,
@@ -43,3 +44,25 @@ class ResponseValidationTests(unittest.TestCase):
         for fields in ({'evidence_role': 'not relevant'}, {'blocking_issues': ['Unverifiable evidence']}):
             result = saved_evaluation({'decision': 'approve', 'summary': 'Assessment', **fields}, AgentType.RESEARCH_EVALUATOR)
             self.assertFalse(source_accepted(result))
+
+    def test_structured_dimensions_preserve_content_and_blocking_decision(self):
+        dimensions = {'robustness': {'status': 'failed', 'issues': ['Leakage']},
+                      'fairness': ['Limited coverage'], 'transparency': 'Documented'}
+        result = saved_evaluation({'decision': 'revise', 'summary': 'Review',
+                                   'blocking_issues': ['Leakage'], 'dimensions': dimensions},
+                                  AgentType.EXPERIMENT_EVALUATOR)
+        self.assertEqual(json.loads(result.dimensions['robustness']), dimensions['robustness'])
+        self.assertEqual(json.loads(result.dimensions['fairness']), dimensions['fairness'])
+        self.assertEqual(result.dimensions['transparency'], 'Documented')
+        self.assertFalse(evaluation_approved(result))
+
+    def test_invalid_decision_is_not_normalized(self):
+        with self.assertRaises(ValidationError):
+            saved_evaluation({'decision': {'approve': True}, 'summary': 'Review',
+                              'dimensions': {'robustness': {'status': 'pass'}}},
+                             AgentType.EXPERIMENT_EVALUATOR)
+
+    def test_invalid_dimensions_container_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            EvaluationResponse.model_validate({'decision': 'approve', 'summary': 'Review',
+                                               'dimensions': ['unkeyed']})

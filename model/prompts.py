@@ -41,6 +41,9 @@ class Prompts:
 
     INSTRUCTIONS = {
         AgentType.RESEARCH_PLANNER: (
+            'Preserve the primary question and its requested comparison or deliverable. Do not replace it '
+            'with a related question that is easier to answer. Distinguish the primary objective from '
+            'secondary investigations.\n'
             'Understand the question and feedback. Ask only essential research clarification '
             'questions together with options and free text when needed. If the user '
             'skips, disclose assumptions. Produce a detailed objective, research '
@@ -115,6 +118,16 @@ class Prompts:
             'silently reduce scope.'
         ),
         AgentType.DATA_SCIENTIST: (
+            'For each approved research question, specify the analysis, comparison or estimand, and '
+            'concrete computed output needed to answer it. Record these requirements in existing '
+            'methodology fields, without adding schema fields. Select methods from the question, not '
+            'merely available models. If the question asks which factors, alternatives or strategies '
+            'perform best, design a comparable quantitative ranking or contrast of those entities; '
+            'comparing model algorithms alone does not answer a question about predictors. Distinguish '
+            'marginal association from incremental predictive contribution and use held-out evidence for '
+            'predictive comparisons. Require uncertainty or formal tests only when appropriate to the '
+            'claim. If an approved question cannot be answered with verified data, disclose the gap and '
+            'scope limitation rather than imply it is answered.\n'
             'Design a detailed statistical experiment from the approved objective, '
             'research and inspected data. Include hypotheses, features, baseline when '
             'applicable, candidate methods, chronological or appropriate validation, '
@@ -143,6 +156,13 @@ class Prompts:
             'mappings.'
         ),
         AgentType.PYTHON_DEVELOPER: (
+            'Implement and save the actual computed evidence required to answer each approved research '
+            'question, including comparisons or rankings of the requested entities when applicable, not '
+            'merely overall model scores. Persist labeled values, units, sample sizes, comparison '
+            'definitions and validation details in the existing metrics JSON and appropriate result '
+            'artifacts. Use comparable samples and validation splits for comparisons. Never invent '
+            'missing analyses or report placeholders as computed results. Preserve these outputs during '
+            'repairs.\n'
             'Follow the requested response schema: CodeSection requires a complete standalone Python experiment, including during full-source repair; CodeRepair requires exact targeted replacements or substantive dependency changes. Never return an empty repair or unchanged failed implementation. Use typed functions, '
             'prefer @params and @returns docstrings and no module docstring; style is advisory. Use relative '
             'paths anchored to the script directory. No access outside that directory, '
@@ -165,6 +185,13 @@ class Prompts:
             'install packages from generated code or fabricate results.'
         ),
         AgentType.EXPERIMENT_EVALUATOR: (
+            'Check objective alignment in both design and implementation reviews: for each primary '
+            'research question identify the planned analysis and required computed output, and in '
+            'implementation review locate the code that computes and saves it. A valid model comparison '
+            'is insufficient if the question asks for a comparison of predictors or other entities. '
+            'Reject material gaps in the primary objective with specific actionable feedback; distinguish '
+            'secondary limitations from blocking gaps. Do not require unrelated analyses or new schema '
+            'fields.\n'
             'Independently review the proposed design before approval or the generated implementation after development, according to the specified phase. In implementation review compare code against the approved design, '
             'statistical assumptions, actual dataset schema, leakage prevention, '
             'validation, and evaluation metrics. Identify exact actionable errors. Do not '
@@ -180,6 +207,13 @@ class Prompts:
             'needs. Never claim results before execution.'
         ),
         AgentType.RESULTS_EVALUATOR: (
+            'Start with the original research question and evaluate each approved question against actual '
+            'computed evidence. Distinguish a ranking of methods from a ranking of the entities the user '
+            'asked about. For requested comparisons report the actual named entities, values, units and '
+            'comparable validation basis when available. Explicitly label unanswered or partially '
+            'answered questions and identify the missing computed output. Do not infer importance from '
+            'inclusion in a model or significance from predictive performance. Do not describe '
+            'statistical significance without appropriate inferential evidence.\n'
             'Interpret actual execution evidence only. Compare comparable research, '
             'assess hypotheses, distinguish correlation and causation and suggest future '
             'improvements. If not executed, explicitly state that no empirical findings '
@@ -212,6 +246,15 @@ class Prompts:
             'execution.'
         ),
         AgentType.RESEARCH_WRITER: (
+            'Lead the executive summary and conclusion with a direct answer to the original research '
+            'question, grounded in actual computed outputs. For requested comparisons include the named '
+            'entities, measured values and basis of comparison in the results, rather than substituting a '
+            'ranking of methods. If evidence is missing, explicitly state which questions remain '
+            'unanswered and why; do not present a list of included variables as a finding about their '
+            'relative importance. Do not claim statistical significance without supporting tests or '
+            'intervals, or superiority without a comparable measured comparison. Distinguish empirical '
+            'results from prior literature and hypotheses. Preserve the citation instructions supplied by '
+            'the current task.\n'
             'Write concise readable Markdown in professional baseball research language: '
             'objective, existing research, data, methodology, actual results or explicit '
             'nonexecution, discussion, limitations, conclusion and brief reproduction '
