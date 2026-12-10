@@ -634,7 +634,7 @@ class PythonDeveloper(BaseAgent):
             context['evidence'] = self.evidence(state.research_plan.objective if state.research_plan else state.research_question)
         from utils.models import CodeRepair
         from experiment.runtime_debug import apply_edits
-        from experiment.compatibility import candidate_identity
+        from experiment.compatibility import candidate_identity, compatible_source
         from experiment.output_contract import complete_dependencies
 
         repair = bool(state.repair_feedback and state.generated_code)
@@ -652,13 +652,19 @@ class PythonDeveloper(BaseAgent):
                               'Use pandas assignment df[col] = df[col].fillna(value), never chained inplace assignment. For prediction fit all imputation/scaling only on training folds using a pipeline and evaluate the baseline on identical test folds. Use serial execution (n_jobs=1 where supported). '
                               'During repair use the actual exception, source line, installed versions and callable signature when supplied. Inspect RUNTIME_SCHEMA diagnostics for actual dataframe columns after joins and renames. Trace each derived feature to its mapped raw inputs and create it before any selection, filter, merge or model references it. Check the complete sequence of dataframe transformations against actual schemas. Retain fixes for all earlier exceptions in previous_failure_summaries. Resolve source ownership and merge suffixes using the approved feature mappings; do not substitute an unrelated column or weaken the population filter. Make a substantive correction, not a cosmetic rewrite. Check every analogous occurrence in the script, preserve approved methodology and outputs, and do not repeat failed code or requirements. Return ALL exact named package requirements, including imports retained during repairs; no URLs or shell flags.')
 
-        # One targeted attempt, followed by a different response contract if it
-        # cannot produce a new executable candidate. On later repair rounds,
-        # regenerate directly rather than repeat an unsuccessful strategy.
-        if repair and state.repair_attempts <= 1:
+        # Use only signature-proven deterministic edits; all candidates still
+        # pass independent implementation, quality and safety reviews.
+        if repair and 'Execution setup failed during compatibility.' in state.repair_feedback:
+            code = compatible_source(state.generated_code, state.repair_feedback)
+            if candidate_identity(code, previous) not in rejected:
+                self.log.info(self.agent_type, 'Applied an exact signature-proven compatibility repair.')
+                return {'generated_code': code, 'dependencies': previous}
+        # Preserve working functions on every round; regenerate only if the
+        # exact targeted edit contract cannot produce a new candidate.
+        if repair:
             try:
                 section = self.invoke(CodeRepair, context,
-                    'Return exact source replacements as edits: each before fragment must occur exactly once in the current source. Apply edits in order. For dependency-only changes edits may be empty, but at least one requirement must change. ' + instructions)
+                    'Return minimal exact source replacements as edits: each before fragment must occur exactly once in the current source. For an output contract failure first locate the actual computed results and the write operation; fix only the missing or invalid serialization unless calculations themselves failed. For incompatible APIs use the installed signature and preserve the mathematical meaning; never simply drop an unsupported argument that changes results. Apply edits in order. For dependency-only changes edits may be empty, but at least one requirement must change. ' + instructions)
                 code = apply_edits(state.generated_code, section.edits)
                 dependencies = complete_dependencies(code, section.dependencies, previous)
                 if candidate_identity(code, dependencies) in rejected:
@@ -711,7 +717,7 @@ class ExperimentEvaluator(BaseAgent):
         @params {ResearchState} state: Approved design and generated Python.
         @returns {dict[str, Any]}: Structured evaluation and repair recommendations.
         """
-        result = self.invoke(Evaluation, self.context(state) | {'code': state.generated_code}, 'Check the approved observation grain, eligibility, metric definitions, aggregation, joins, duplicate handling, feature availability and all approved methods. For temporal forecasting check exact horizon alignment and chronological validation; for other research types evaluate their specific statistical assumptions, inference or optimization procedures. Check any applicable baselines and the correct reference population for normalized metrics. Reject duplicate definitions or multiple entry points. Documentation and type annotation style are nonblocking; do not reject for these. Put inherent limitations in limitations, not issues.')
+        result = self.invoke(Evaluation, self.context(state) | {'code': state.generated_code}, 'Check the approved observation grain, eligibility, metric definitions, aggregation, joins, duplicate handling, feature availability and all approved methods. For temporal forecasting check exact horizon alignment and chronological validation; for other research types evaluate their specific statistical assumptions, inference or optimization procedures. Check any applicable baselines and the correct reference population for normalized metrics. Trace each required computed output from calculation to serialization on the successful execution path. Reject missing, empty or placeholder metrics.json, incorrect paths, early returns before writing, and silent exception handling that hides empty results. Require actual finite computed values, not an arbitrary dictionary. Reject duplicate definitions or multiple entry points. Documentation and type annotation style are nonblocking; do not reject for these. Put inherent limitations in limitations, not issues.')
         result.agent = self.agent_type
         return {'experiment_evaluation': result}
 

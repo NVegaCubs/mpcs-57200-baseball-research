@@ -32,7 +32,7 @@ def execution_feedback(stderr: str, stdout: str) -> str:
 
 def repair_stage(feedback: str) -> str:
     """Separate observed execution stages from other review failures."""
-    if feedback.startswith('Execution failure:'):
+    if 'Execution failure:' in feedback:
         if 'Output contract failed:' in feedback:
             return 'output'
         if 'Execution setup failed during compatibility.' in feedback:
@@ -71,6 +71,7 @@ for node in ast.walk(tree):
     if isinstance(node, (ast.Import, ast.ImportFrom)) and node not in tree.body:
         shadowed.update(alias.asname or alias.name.split('.')[0] for alias in node.names)
 issues = []
+edits = []
 checked = 0
 modules = {}
 for node in ast.walk(tree):
@@ -103,6 +104,29 @@ for node in ast.walk(tree):
         signature.bind(*([None] * len(node.args)), **{k.arg: None for k in node.keywords})
     except TypeError as error:
         issues.append(f'Line {node.lineno}: {ast.unparse(node.func)}{signature}: {error}. Call: {ast.unparse(node)[:500]}')
+        # Only transform a provably equivalent call: a contiguous positional-only
+        # argument supplied by keyword, in its original evaluation order. Never
+        # guess the meaning of a removed or renamed parameter.
+        positional = [p for p in signature.parameters.values()
+                      if p.kind == inspect.Parameter.POSITIONAL_ONLY]
+        moved = []
+        for keyword in node.keywords:
+            index = len(node.args) + len(moved)
+            if index >= len(positional) or keyword.arg != positional[index].name:
+                break
+            moved.append(keyword)
+        if moved:
+            remaining = node.keywords[len(moved):]
+            try:
+                signature.bind(*([None] * (len(node.args) + len(moved))),
+                               **{k.arg: None for k in remaining})
+            except TypeError:
+                pass
+            else:
+                before = ast.get_source_segment(source, node)
+                replacement = ast.Call(func=node.func, args=node.args + [k.value for k in moved], keywords=remaining)
+                if before and len(before) <= 1000:
+                    edits.append({'before': before, 'after': ast.unparse(replacement)})
 # Prioritize distributions actually referenced by the candidate imports.
 package_map = importlib.metadata.packages_distributions()
 used = {name.lower() for module, _ in imports.values() for name in package_map.get(module.split('.')[0], [])}
@@ -111,6 +135,8 @@ for version in versions[:200]:
     print('COMPATIBILITY_VERSION: ' + json.dumps(version[:250], ensure_ascii=True))
 for issue in issues:
     print('COMPATIBILITY_ISSUE: ' + json.dumps(issue[:1500], ensure_ascii=True))
+for edit in edits:
+    print('COMPATIBILITY_EDIT: ' + json.dumps(edit, ensure_ascii=True))
 print('COMPATIBILITY_REPORT: ' + json.dumps({'checked': checked, 'issue_count': len(issues)}, ensure_ascii=True))
 sys.exit(2 if issues else 0)
 '''
@@ -119,10 +145,10 @@ sys.exit(2 if issues else 0)
 def parse_probe(stdout: str) -> dict:
     """Read the bounded structured report from the fixed offline probe."""
     result = {}
-    issues, versions = [], []
+    issues, versions, edits = [], [], []
     for line in stdout.splitlines():
         prefix, sep, payload = line.partition(': ')
-        if not sep or prefix not in ('COMPATIBILITY_VERSION', 'COMPATIBILITY_ISSUE', 'COMPATIBILITY_REPORT'):
+        if not sep or prefix not in ('COMPATIBILITY_VERSION', 'COMPATIBILITY_ISSUE', 'COMPATIBILITY_REPORT', 'COMPATIBILITY_EDIT'):
             continue
         try:
             value = json.loads(payload)
@@ -134,6 +160,30 @@ def parse_probe(stdout: str) -> dict:
             versions.append(value)
         elif prefix == 'COMPATIBILITY_ISSUE' and isinstance(value, str):
             issues.append(value)
+        elif prefix == 'COMPATIBILITY_EDIT' and isinstance(value, dict):
+            edits.append(value)
     if not result:
         return {}
-    return {'checked': result.get('checked', 0), 'issues': issues, 'versions': versions}
+    return {'checked': result.get('checked', 0), 'issues': issues, 'versions': versions, 'edits': edits}
+
+
+
+def compatible_source(code: str, feedback: str) -> str:
+    """Apply only exact, unique signature-proven changes from the offline probe."""
+    original = code
+    for line in feedback.splitlines():
+        if not line.startswith('COMPATIBILITY_EDIT: '):
+            continue
+        try:
+            edit = json.loads(line.partition(': ')[2])
+            before, after = edit['before'], edit['after']
+            if not isinstance(before, str) or not isinstance(after, str) or not before or code.count(before) != 1:
+                continue
+            code = code.replace(before, after, 1)
+        except (ValueError, TypeError, KeyError):
+            continue
+    try:
+        compile(code, '<compatibility repair>', 'exec')
+    except SyntaxError:
+        return original
+    return code

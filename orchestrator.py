@@ -213,10 +213,11 @@ class Orchestrator:
         stage_attempts = sum(repair_stage(item) == stage for item in state.repair_feedback_history)
         # Permit progress across distinct failure stages, not unbounded retries.
         total_limit = 2 * Constants.MAX_REPAIR_ATTEMPTS
-        self.log.warning('Orchestrator', f'Code repair requested ({stage}: {stage_attempts + 1}/{Constants.MAX_REPAIR_ATTEMPTS}; total {state.repair_attempts + 1}/{total_limit}): {feedback[:1600]}')
         if (stage_attempts >= Constants.MAX_REPAIR_ATTEMPTS or
                 not bounded_retry(key, state.repair_failure_keys, state.repair_attempts, total_limit)):
+            self.log.warning('Orchestrator', f'Code repair stopped ({stage}: {stage_attempts}/{Constants.MAX_REPAIR_ATTEMPTS}; total {state.repair_attempts}/{total_limit}): {feedback[:1600]}')
             return {'error': feedback, 'next_node': Stage.FAILURE.value}
+        self.log.warning('Orchestrator', f'Code repair requested ({stage}: {stage_attempts + 1}/{Constants.MAX_REPAIR_ATTEMPTS}; total {state.repair_attempts + 1}/{total_limit}): {feedback[:1600]}')
         return {'repair_attempts': state.repair_attempts + 1, 'repair_feedback': feedback,
                 'repair_feedback_history': state.repair_feedback_history + [feedback],
                 'repair_failure_keys': state.repair_failure_keys + [key],

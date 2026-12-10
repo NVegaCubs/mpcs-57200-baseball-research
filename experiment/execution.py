@@ -165,7 +165,7 @@ class ExperimentExecutor:
                     if compatibility.get('issues'):
                         code = 2
                     if code and not outcome['blocked']:
-                        outcome = dict(outcome, stderr='Library compatibility preflight:\n' + '\n'.join(compatibility.get('issues', [])) + '\n' + outcome['stderr'])
+                        outcome = dict(outcome, stderr='Library compatibility preflight:\n' + '\n'.join(compatibility.get('issues', [])) + '\n' + '\n'.join('COMPATIBILITY_EDIT: ' + json.dumps(edit) for edit in compatibility.get('edits', [])) + '\n' + outcome['stderr'])
                 # Successful setup logs are already recorded in the activity log.
                 # Keep execution result streams focused on the program or failing step.
                 if step == 'run' or code or outcome['blocked']:
@@ -218,7 +218,11 @@ class ExperimentExecutor:
             status = Status.FAILED
             stderr = ('Output contract failed: ' + metric_issue + '\n'
                       'Compute valid results; do not replace missing statistics with zeros or fabricated values. '
-                      f'Detected output artifacts: {artifacts!r}.\n' + stderr)
+                      f'Detected output artifacts: {artifacts!r}.\n'
+                      'Locate the exact serialization path and verify the computed result collection is nonempty before writing. '
+                      'If valid result rows already exist, preserve the calculations and serialize their actual values; '
+                      'otherwise diagnose the empty sample, joins, filters or evaluation folds. '
+                      'Do not change the approved methodology or merely add an empty JSON file.\n' + stderr)
         if status == Status.FAILED and compatibility.get('versions'):
             stderr += '\nInstalled experiment packages: ' + ', '.join(compatibility['versions'])[:6000]
         self.log.info('Execution', f'Process finished with status {status.value}; {len(artifacts)} output files.')
