@@ -20,7 +20,7 @@ from utils.security import Security
 from utils.enums import Status
 from utils.exceptions import SecurityError
 from utils.models import ExecutionResult
-from experiment.output_contract import read_metrics
+from experiment.output_contract import inspect_metrics
 
 
 class ExperimentExecutor:
@@ -183,12 +183,18 @@ class ExperimentExecutor:
             code = 1
             stderr += f'\nExecution setup failed ({type(error).__name__}).'
         metrics = {}
+        metric_issue = "metrics.json is missing beside experiment.py."
         artifacts = []
         for path in files.rglob('*'):
             try:
                 path = self.security.validate_experiment_path(experiment_id, path)
                 relative = path.relative_to(files)
                 if not path.is_file() or relative.parts[0] in ('data',) or any(part.startswith('.') for part in relative.parts):
+                    continue
+                if relative.as_posix() == 'metrics.json':
+                    metrics, metric_issue = inspect_metrics(path)
+                    if metrics:
+                        artifacts.append(str(relative))
                     continue
                 if path.name in ('metadata.json', 'data_manifest.json', 'evaluation.json') or not path.stat().st_size:
                     continue
@@ -197,8 +203,6 @@ class ExperimentExecutor:
                     if not isinstance(value, (dict, list)) or not value:
                         continue
                     artifacts.append(str(relative))
-                    if relative.as_posix() == 'metrics.json':
-                        metrics = read_metrics(path)
                 elif path.suffix == '.csv':
                     with path.open('rb') as stream:
                         if stream.readline(65536).strip() and stream.readline(65536).strip():
@@ -212,9 +216,8 @@ class ExperimentExecutor:
         status = Status.CANCELLED if self.cancel.is_set() else Status.COMPLETED if code == 0 else Status.FAILED
         if status == Status.COMPLETED and not metrics:
             status = Status.FAILED
-            stderr = ('Output contract failed: the program exited successfully but did not write a '
-                      'nonempty valid JSON object to metrics.json beside experiment.py. '
-                      'Write actual computed results to that exact path; printing is insufficient. '
+            stderr = ('Output contract failed: ' + metric_issue + '\n'
+                      'Compute valid results; do not replace missing statistics with zeros or fabricated values. '
                       f'Detected output artifacts: {artifacts!r}.\n' + stderr)
         if status == Status.FAILED and compatibility.get('versions'):
             stderr += '\nInstalled experiment packages: ' + ', '.join(compatibility['versions'])[:6000]

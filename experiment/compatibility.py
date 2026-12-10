@@ -20,10 +20,25 @@ def execution_feedback(stderr: str, stdout: str) -> str:
     versions = [line for line in lines if line.startswith('Installed experiment packages: ')]
     body = '\n'.join(line for line in lines if not line.startswith(('RUNTIME_SCHEMA: ', 'Installed experiment packages: ')))
     trace = body[body.rfind(marker):] if marker in body else body
+    # Preserve contract error even if warnings fill the bounded stderr tail.
+    contract = next((line for line in lines if line.startswith('Output contract failed:')), '')
+    if contract and contract not in trace[-6000:]:
+        trace = contract + '\n' + trace[-4500:]
     return ('Execution failure:\n' + trace[-6000:] + '\nRuntime metadata and installed packages:\n'
             + '\n'.join(schemas)[:7000] + '\n' + '\n'.join(versions)[-6000:]
             + '\nProgram output (tail):\n' + stdout[-2000:])
 
+
+
+def repair_stage(feedback: str) -> str:
+    """Separate observed execution stages from other review failures."""
+    if feedback.startswith('Execution failure:'):
+        if 'Output contract failed:' in feedback:
+            return 'output'
+        if 'Execution setup failed during compatibility.' in feedback:
+            return 'compatibility'
+        return 'execution'
+    return 'review'
 
 
 # This fixed program runs only through the offline execution broker, using the

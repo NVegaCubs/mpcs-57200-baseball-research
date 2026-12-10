@@ -206,11 +206,16 @@ class Orchestrator:
         @params {str} feedback: Actual failed requirements or execution errors.
         @returns {dict[str, Any]}: Updated repair counter and next graph node.
         """
-        self.log.warning('Orchestrator', f'Code repair requested (attempt {min(state.repair_attempts + 1, Constants.MAX_REPAIR_ATTEMPTS)}/{Constants.MAX_REPAIR_ATTEMPTS}): {feedback[:1600]}')
-        from experiment.compatibility import candidate_identity
+        from experiment.compatibility import candidate_identity, repair_stage
         identity = candidate_identity(state.generated_code, state.dependencies)
         key = identity + '\n' + feedback
-        if not bounded_retry(key, state.repair_failure_keys, state.repair_attempts, Constants.MAX_REPAIR_ATTEMPTS):
+        stage = repair_stage(feedback)
+        stage_attempts = sum(repair_stage(item) == stage for item in state.repair_feedback_history)
+        # Permit progress across distinct failure stages, not unbounded retries.
+        total_limit = 2 * Constants.MAX_REPAIR_ATTEMPTS
+        self.log.warning('Orchestrator', f'Code repair requested ({stage}: {stage_attempts + 1}/{Constants.MAX_REPAIR_ATTEMPTS}; total {state.repair_attempts + 1}/{total_limit}): {feedback[:1600]}')
+        if (stage_attempts >= Constants.MAX_REPAIR_ATTEMPTS or
+                not bounded_retry(key, state.repair_failure_keys, state.repair_attempts, total_limit)):
             return {'error': feedback, 'next_node': Stage.FAILURE.value}
         return {'repair_attempts': state.repair_attempts + 1, 'repair_feedback': feedback,
                 'repair_feedback_history': state.repair_feedback_history + [feedback],

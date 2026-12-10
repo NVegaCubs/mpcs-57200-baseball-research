@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from experiment.execution import ExperimentExecutor
-from experiment.output_contract import complete_dependencies, read_metrics, source_output_issues
+from experiment.output_contract import complete_dependencies, inspect_metrics, read_metrics, source_output_issues
 from experiment.storage import ExperimentStorage
 from utils.enums import AgentType, Status
 from utils.log import Log
@@ -39,6 +39,15 @@ class OutputContractTests(unittest.TestCase):
             path.write_text('{"estimate": 0.5, "sample_size": 20}')
             self.assertEqual(read_metrics(path), {'estimate': 0.5, 'sample_size': 20})
 
+    def test_precise_nonfinite_path(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'metrics.json'
+            self.assertIn('missing', inspect_metrics(path)[1])
+            path.write_text('{"folds": [{"score": NaN}]}')
+            self.assertIn('$["folds"][0]["score"]', inspect_metrics(path)[1])
+            path.write_text('{')
+            self.assertIn('invalid JSON', inspect_metrics(path)[1])
+
     def test_output_contract_end_to_end_fixture(self):
         # Only the hand-written trusted test fixture is executed here. Broker
         # calls are mocked because macOS confinement is unavailable on Linux.
@@ -62,6 +71,11 @@ class OutputContractTests(unittest.TestCase):
                 self.assertIn('Output contract failed', result.stderr)
                 self.assertNotIn('pip notice', result.stderr)
                 self.assertNotIn('pip installation chatter', result.stdout)
+                script.write_text("from pathlib import Path\nPath('metrics.json').write_text('{\"score\": NaN}')\n")
+                result = executor.execute(record.experiment_id)
+                self.assertEqual(result.status, Status.FAILED)
+                self.assertIn('nonfinite number', result.stderr)
+                self.assertNotIn('metrics.json', result.artifacts)
                 script.write_text('import json\nfrom pathlib import Path\nvalues = [2, 4, 6]\nPath("metrics.json").write_text(json.dumps({"mean": sum(values)/len(values), "n": len(values)}, allow_nan=False))\n')
                 result = executor.execute(record.experiment_id)
                 self.assertEqual(result.status, Status.COMPLETED)

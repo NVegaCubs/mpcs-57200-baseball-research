@@ -66,6 +66,25 @@ class WorkflowLimitTests(unittest.TestCase):
         self.assertEqual(result['next_node'], AgentType.PYTHON_DEVELOPER.value)
         self.assertEqual(result['repair_attempts'], 2)
 
+    def test_distinct_repair_stages_get_bounded_opportunities(self):
+        state = self.state
+        compatibility = 'Execution failure:\nExecution setup failed during compatibility.'
+        runtime = 'Execution failure:\nKeyError: missing column'
+        output = 'Execution failure:\nOutput contract failed: nonfinite metric'
+        for i, feedback in enumerate([compatibility, compatibility, runtime, output, output, output]):
+            state = state.model_copy(update={'generated_code': f'x={i}'})
+            result = self.router._repair(state, feedback)
+            self.assertEqual(result['next_node'], AgentType.PYTHON_DEVELOPER.value)
+            state = state.model_copy(update=result)
+        self.assertEqual(self.router._repair(state.model_copy(update={'generated_code': 'x=99'}), runtime)['next_node'], Stage.FAILURE.value)
+
+    def test_same_stage_limit_remains_three(self):
+        state = self.state
+        for i in range(Constants.MAX_REPAIR_ATTEMPTS):
+            state = state.model_copy(update={'generated_code': f'x={i}'})
+            state = state.model_copy(update=self.router._repair(state, 'Execution failure:\nOutput contract failed: bad data'))
+        self.assertEqual(self.router._repair(state.model_copy(update={'generated_code': 'x=99'}), 'Execution failure:\nOutput contract failed: another bad result')['next_node'], Stage.FAILURE.value)
+
     def test_essential_data_route(self):
         result = self.router._request_data(self.state, 'missing observation keys')
         self.assertEqual(result['next_node'], AgentType.DATA_RESEARCHER.value)

@@ -143,7 +143,7 @@ class Prompts:
             'mappings.'
         ),
         AgentType.PYTHON_DEVELOPER: (
-            'Initially write one complete standalone Python experiment. On repair requests with a previous implementation, return exact targeted replacements under the requested response schema. Use typed functions, '
+            'Follow the requested response schema: CodeSection requires a complete standalone Python experiment, including during full-source repair; CodeRepair requires exact targeted replacements or substantive dependency changes. Never return an empty repair or unchanged failed implementation. Use typed functions, '
             'prefer @params and @returns docstrings and no module docstring; style is advisory. Use relative '
             'paths anchored to the script directory. No access outside that directory, '
             'credentials, shell, subprocess, dynamic execution, arbitrary code loading, '
@@ -156,7 +156,7 @@ class Prompts:
             'Implement the exact approved design, individual feature mappings, all '
             'approved methods and applicable baselines, metrics and validation; no redesign or silent '
             'substitutions. Validate schemas, joins, observation counts, missingness and '
-            'data provenance. Respect baseball units, denominator definitions, identifiers and observation grain. '
+            'data provenance. Log row counts before and after each join, eligibility filter, temporal alignment and missing-data operation; log train/test counts and completed folds. Never summarize an empty collection of scores. Raise a descriptive error when no valid evaluation remains. Validate finite computed metrics and serialize using json.dump with allow_nan=False. Do not fill missing outcomes or undefined scores with invented values. For derived features use the mapped source columns and derivation, not a same-named raw column. Treat fully missing raw columns as unavailable; fit preprocessing using training observations only. Respect baseball units, denominator definitions, identifiers and observation grain. '
             'For temporal predictions align observations to the approved horizon and use chronological validation, '
             'training-only preprocessing and tuning. For other research designs implement the approved inference, simulation or optimization procedures. Use justified scientific libraries and deterministic seeds. One '
             'coherent script, unique definitions and one entry point. Report actual '

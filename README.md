@@ -1,90 +1,148 @@
 # Baseball Research
 
-## How to run the application
+Baseball Research is a multi-agent application that uses
+generative AI to conduct baseball research and statistical
+experiments. Given a research question, the application
+reviews existing literature, collects relevant data, develops
+a statistical methodology, generates and executes Python code,
+and produces a research report based on the experimental results.
 
-On Mac:
+The application is designed to automate much of the research
+process while allowing the user to provide feedback and make
+decisions at important points throughout an investigation.
+Rather than relying on a single LLM to conduct the entire
+investigation, the application uses ten specialized agents
+with different responsibilities.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --no-cache-dir -r requirements.txt
-export OPENAI_API_KEY="api-key"
-python run.py
-```
+## How it works
 
-The interactive workflow uses Streamlit 1.56 or later. When updating an existing installation, rerun the dependency installation command above.
-
-## Orchestration
-
-The application uses LangGraph to coordinate agents throughout the research and experimentation process. Agents communicate through shared state managed by a central orchestrator. User feedback, evaluation results and execution errors determine transitions between agents.
-
-Below is a flowchart of the workflow:
+The application uses LangChain and LangGraph to implement
+and orchestrate agents throughout seven phases of the research
+process. Agents communicate through shared state, and
+transitions between agents depend on user feedback,
+independent evaluations, and experimental results.
 
 ```mermaid
 flowchart TD
-    User([User]) --> Planner[Research Planner]
-    Planner --> Literature[Literature Researcher]
-    Literature <--> RAG[(RAG)]
-    Literature --> Research[Research Evaluator]
-    Research --> Data[Data Researcher]
-    Data --> EvidenceAudit[Responsible AI: Evidence and data]
-    EvidenceAudit --> Scientist[Data Scientist]
-    Scientist --> DesignReview[Experiment Evaluator: Design]
-    DesignReview --> MethodAudit[Responsible AI: Methodology]
-    MethodAudit --> Approval[Methodology approval]
-    Approval --> Developer[Python Developer]
-    Developer --> Evaluator[Experiment Evaluator]
-    Evaluator --> Safety[Quality and pre-execution safety audit]
-    Safety --> Execution[Local Execution]
-    Execution -->|Verified outputs| Results[Results Evaluator]
-    Execution -->|Confinement blocked| Blocked([Stop at Execution])
-    Results --> Responsible[Responsible AI Evaluator]
-    Responsible --> Writer[Research Writer]
-    Writer --> ReportAudit[Final report audit]
-    ReportAudit --> Output([Audited Experiment Files])
-    Research -. Revision .-> Literature
-    EvidenceAudit -. Data correction .-> Data
-    EvidenceAudit -. Evidence correction .-> Literature
-    DesignReview -. Design correction .-> Scientist
-    MethodAudit -. Design correction .-> Scientist
-    Evaluator -. Revision .-> Developer
-    Execution -. Runtime repair .-> Developer
+    User([Research Question]) --> P
+
+    subgraph P[1. Planning]
+        Planner[Research Planner]
+    end
+
+    subgraph R[2. Research]
+        Literature[Literature Researcher] <--> RAG[(RAG)]
+        Literature --> Research[Research Evaluator]
+        Research -. Additional research .-> Literature
+    end
+
+    subgraph D[3. Data]
+        Data[Data Researcher] --> Evidence[Responsible AI Evaluator]
+        Evidence -. Revision .-> Data
+    end
+
+    subgraph M[4. Methodology]
+        Scientist[Data Scientist] --> Design[Experiment Evaluator]
+        Design --> Audit[Responsible AI Evaluator]
+        Audit --> Approval[User Approval]
+        Design -. Revision .-> Scientist
+        Audit -. Revision .-> Scientist
+    end
+
+    subgraph C[5. Development]
+        Developer[Python Developer] --> Review[Experiment Evaluator]
+        Review --> Safety[Quality and Safety Checks]
+        Review -. Revision .-> Developer
+    end
+
+    subgraph E[6. Execution]
+        Execute[Isolated Python Execution]
+        Validate[Output Validation]
+        Execute --> Validate
+    end
+
+    subgraph V[7. Evaluation]
+        Results[Results Evaluator] --> Responsible[Responsible AI Evaluator]
+        Responsible --> Writer[Research Writer]
+        Writer --> Final[Final Report Audit]
+    end
+
+    P --> R --> D --> M --> C --> E --> V
+
+    Validate -. Execution repair .-> Developer
+    Execute -. Execution repair .-> Developer
+    Evidence -. Additional evidence .-> Literature
+    Scientist -. Essential missing data .-> Data
+    Execute -->|Confinement failure| Blocked([Blocked])
+
+    V --> Output([Research Report and Experiment Files])
 ```
 
-Independent reviews are performed after evidence/data acquisition and methodology development, before the user approves the design. The Experiment Evaluator reviews both the design and the implementation. Responsible AI assessments consider privacy and security, fairness, explainability, robustness, transparency and governance as applicable. Existing pre-execution safety and final-report audits are retained. The reviews use the existing request budget and bounded correction limits.
+### 1. Planning
 
-The application uses public academic indexes and optionally OpenAI web search. Access to full text and direct downloadable datasets depends on provider availability. Limited evidence requires user approval. The workflow screens candidate sources before retrieval, evaluates retrieved evidence and inspects dataset schemas before selection. Research and data discovery allow up to three attempts; code, methodology and report corrections have separate bounded repair limits. The workflow uses independent checks; blocked or unsuccessful execution is explicitly reported. Source categories are not promises of working provider-specific integrations.
+The Research Planner analyzes the user's question and develops
+a research plan. The plan identifies research objectives, more
+specific research questions, assumptions, and a general approach
+to the investigation. The user can approve the plan or provide
+feedback before research begins.
 
-## Experiments
+### 2. Research
 
-Each experiment has its own 32-character UUID and independent Python environment.
+The Literature Researcher searches for academic literature and
+other relevant research. Retrieval-augmented generation (RAG)
+is used to retrieve relevant information from the collected
+sources. The Research Evaluator independently assesses the
+relevance and sufficiency of the research and can request
+additional research when necessary.
 
-```text
-experiments/
-└── <uuid32>/
-    ├── .venv/
-    ├── data/
-    └── files/
-        ├── experiment.py
-        ├── experiment.md
-        ├── requirements.txt
-        ├── data_manifest.json
-        ├── metadata.json
-        ├── metrics.json
-        ├── results.csv
-        └── figures/
-```
+### 3. Data
 
-Generated scripts, data profiles, reports and actual results are stored locally. Source URLs and hashes are recorded in the data manifest. Results, figures, research reports, implementation and diagnostics can be inspected directly in the Researcher page; there are no in-app download buttons. LangGraph checkpoints and activity logs are stored locally in a protected `.checkpoints/` directory. Checkpoints preserve workflow state, clarification answers, evaluator feedback, RAG embeddings, repair counters and the OpenAI request count across application restarts. Interrupted experiments with a valid checkpoint can be resumed using Continue; an unfinished operation may be repeated. Experiments created before checkpointing was introduced cannot be resumed unless a compatible checkpoint exists. The trusted launcher checks both the application and experiment confinement policies before research begins. It launches experiment processes under a separate macOS sandbox rather than attempting to nest sandbox initialization inside Streamlit. Generated Python runs without credentials or network access; dependency installation uses a separately confined network-enabled step. If confinement fails, execution is blocked and evaluation cannot start. A compatible blocked-execution checkpoint can be retried using Continue without repeating the approved research and development stages. The confinement probes are minimum checks, not a formal security audit. The application never substitutes invented results for a failed run.
+The Data Researcher identifies and retrieves publicly available
+datasets that can be used to answer the research question.
+The application inspects each dataset to understand its
+available variables, data types, missing values, and historical
+coverage. The Responsible AI Evaluator reviews the collected
+evidence and data before methodology development.
 
-Structured model responses are validated against response-only schemas. Invalid structured responses and transient API failures receive at most one retry within the shared request budget. Literature assessments that cannot be validated are explicitly marked unavailable; successfully validated source assessments are retained when literature synthesis cannot be validated. Evidence sufficiency still requires review before progression.
+### 4. Methodology
 
-### Workflow correction limits
+The Data Scientist develops a statistical methodology based
+on the research findings and available data. This includes
+selecting variables, establishing hypotheses, selecting
+statistical models, and determining how the experiment will
+be evaluated. The Experiment Evaluator and Responsible AI
+Evaluator independently review the methodology before it is
+presented to the user for approval.
 
-Data discovery, methodology revisions and implementation repairs use cumulative limits across decisions and checkpoint restoration. Identical correction requests stop automatic retrying; the graph also has a 120-transition backstop in addition to the 100-request API budget. Essential missing inputs can return the investigation to data discovery; beneficial and optional inputs remain nonblocking. Predictive designs distinguish identifiers, predictors and outcomes and specify information alignment, eligibility, missing-data handling and baselines. Execution requires matching methodology and code approval digests and verifies staged input checksums. Start a new experiment after upgrading from versions without these approval digests.
+### 5. Development
 
-Local regression tests: `python -m unittest discover -s tests -q`. Routing tests exercise the actual routing method bodies independently of LangGraph; live graph integration and macOS confinement require testing in the installed application environment.
+The Python Developer generates a Python program that implements
+the approved methodology and identifies the dependencies
+required to execute it. The Experiment Evaluator reviews the
+implementation, and the application performs additional code
+quality and security checks before execution.
 
-### API timeouts and recovery
+### 6. Execution
 
-Search and selection requests use a 60-second read timeout; planning and literature evaluation use 120 seconds; methodology and independent experimental reviews use 180 seconds; implementation and report writing use 240 seconds. Embeddings use 120 seconds and web discovery uses 90 seconds. These are network read timeouts, not guaranteed wall-clock deadlines. SDK retries are disabled; agent requests have at most one application-level retry and all attempts consume the saved request budget. Methodology is generated in two smaller structured operations (design outline and source mappings), with validated intermediate output saved in the trusted checkpoint directory. Compact methodology context retains exact verified schemas, missingness, coverage and join diagnostics while omitting redundant row samples and retrieval logs. Request logs include schema, read timeout, context character count and elapsed time, not request contents. If a transient failure escapes an agent, the run is marked blocked and can be continued from the saved pending operation when available. The saved request count and correction limits remain in force. A compatible existing checkpoint from the workflow revamp may be continued; older incompatible checkpoints require a new experiment.
+The generated Python program is executed locally in an isolated
+environment. If an error occurs during execution or output
+validation, the application passes the error and relevant
+diagnostic information back to the Python Developer. The
+developer attempts to correct the implementation, which is
+then revalidated before another execution attempt. Corrections
+are bounded by the application's repair limits and API request
+budget.
+
+### 7. Evaluation
+
+The Results Evaluator analyzes the experimental results and
+determines how they relate to the original research questions
+and hypotheses. The Responsible AI Evaluator assesses potential
+biases, limitations, robustness, and the interpretation of the
+results. The Research Writer combines the literature,
+methodology, results, and evaluations into a final research
+report, which undergoes a final audit.
+
+Throughout the investigation, the user can inspect the
+application's progress, agent outputs, generated code, and
+available experiment files through the Streamlit interface.

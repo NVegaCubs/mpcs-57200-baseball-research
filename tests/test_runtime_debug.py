@@ -41,6 +41,16 @@ class RuntimeDebugTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(script.with_name('metrics.json').read_text()), {'result': 1})
 
+    def test_empty_numeric_warning_reports_metadata_without_values(self):
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / 'experiment.py'
+            script.write_text('import numpy as np\nprivate = ["PRIVATE_ROW_VALUE"]\nscores = []\nnp.mean(scores)\n')
+            result = subprocess.run([sys.executable, '-u', '-c', RUN_SOURCE, str(script)], cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            records = [json.loads(line.partition(': ')[2]) for line in result.stderr.splitlines() if line.startswith('RUNTIME_SCHEMA: ')]
+            self.assertTrue(any({'variable': 'scores', 'length': 0} in record['objects'] for record in records))
+            self.assertNotIn('PRIVATE_ROW_VALUE', result.stderr)
+
     def test_missing_required_argument(self):
         from experiment.compatibility import PROBE_SOURCE, parse_probe
         with TemporaryDirectory() as directory:

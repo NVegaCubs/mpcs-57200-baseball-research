@@ -66,24 +66,38 @@ def source_output_issues(code: str) -> list[str]:
     return issues
 
 
-def read_metrics(path: Path) -> dict:
-    """Read the output contract without interpreting console text as results.
-
-    @params {Path} path: Caller-validated output file.
-    @returns {dict}: Nonempty strict JSON object, or an empty result on invalid input.
-    """
-    def finite(value):
-        if isinstance(value, float):
-            return math.isfinite(value)
+def inspect_metrics(path: Path) -> tuple[dict, str]:
+    """Return validated results and the first precise contract violation."""
+    def invalid(value, location):
+        if isinstance(value, float) and not math.isfinite(value):
+            return f'{location}: nonfinite number ({value}); check sample sizes and calculations.'
         if isinstance(value, dict):
-            return all(finite(item) for item in value.values())
-        if isinstance(value, list):
-            return all(finite(item) for item in value)
-        return True
+            for key, item in value.items():
+                issue = invalid(item, location + '[' + json.dumps(key)[:160] + ']')
+                if issue:
+                    return issue
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                issue = invalid(item, f'{location}[{index}]')
+                if issue:
+                    return issue
+        return ''
     try:
         if path.stat().st_size > 2_000_000:
-            return {}
+            return {}, 'metrics.json exceeds the size limit.'
         value = json.loads(path.read_text(encoding='utf-8'))
-        return value if isinstance(value, dict) and value and finite(value) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
+        if not isinstance(value, dict) or not value:
+            return {}, 'metrics.json must contain a nonempty JSON object.'
+        issue = invalid(value, '$')
+        return ({}, issue) if issue else (value, '')
+    except FileNotFoundError:
+        return {}, 'metrics.json is missing beside experiment.py.'
+    except json.JSONDecodeError as error:
+        return {}, f'metrics.json has invalid JSON at line {error.lineno}, column {error.colno}.'
+    except (OSError, ValueError, RecursionError) as error:
+        return {}, f'metrics.json could not be validated ({type(error).__name__}).'
+
+
+def read_metrics(path: Path) -> dict:
+    """Return valid metrics, retaining the existing dictionary interface."""
+    return inspect_metrics(path)[0]
