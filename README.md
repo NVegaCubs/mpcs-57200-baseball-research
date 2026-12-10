@@ -27,7 +27,7 @@ I was inspired to create this project based on ongoing developments at my place 
 
 ## Demonstration Video
 
-*Demonstration video coming soon.*
+The demo video is in the zip file of the final project submission
 
 ## How to Run the Application
 
